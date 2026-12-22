@@ -11,36 +11,37 @@ const P = {
   BACK: 0.6, SIDE: 0.85, // 뒷걸음 · 옆걸음 속도 (배). 뒷걸음이 느려야 마주 보며 버티기만 할 수 없음
   ACC: 45,          // 빨라지고 느려지는 빠르기
   TURN: 9,          // 봇이 몸을 돌리는 빠르기 (rad/s)
-  AIM_V: 0.5,       // 노리는 동안 속도 (배)
-  AIM_T: 0.7,       // 이만큼 꾹 누르면 가장 멀리
-  D_MIN: 3, D_MAX: 8, // 덮치는 거리: 톡 · 꾹
+  DASH: 6,          // 덮치는 거리 (누르면 바로 이만큼 날아감)
   FLY_V: 20,        // 덮치며 날아가는 속도
   GRAB: 0.95,       // 날아가는 사람에게서 이 거리 안에 꼬리가 닿으면 잡음
   BODY: 1.0,        // 몸에 닿는 거리 (등 · 옆이면 뺏고, 앞모습이면 튕김)
   FRONT: 0.4,       // 상대가 나를 이만큼 마주 보고 있으면(cos) 막힘. 0.4 = 앞쪽 좌우 66도씩
-  ASSIST: 0.13,     // 이 각도(rad) 안에 잡을 수 있는 꼬리가 있으면 그쪽으로 살짝 맞춰 줌 (0이면 끔)
+  ASSIST: 0.17,     // 이 각도(rad) 안에 잡을 수 있는 꼬리가 있으면 그쪽으로 살짝 맞춰 줌 (0이면 끔)
   DOWN: 0.9, DOWN_BLOCK: 1.4, // 넘어져 있는 시간: 빗나감 · 막힘
   CD: 0.8,          // 다시 노릴 수 있을 때까지
   SPIN: 0.16, SPIN_CD: 2, // 뒤돌기: 도는 시간 · 다시 쓸 수 있을 때까지
   RESPAWN: 2.5,     // 뺏긴 뒤 살아나기까지
   SAFE: 1.5,        // 살아난 뒤 무적 (먼저 덮치면 풀림)
-  CAP: 10,          // 달고 다닐 수 있는 꼬리 (내 꼬리 빼고)
+  CAP: 10, CAP_HUNT: 5, // 달고 다닐 수 있는 꼬리 (내 꼬리 빼고): 둥지전 · 꼬리 사냥
   HIP: 0.3, OWN: 0.45, GAP: 0.55, // 꼬리가 시작하는 자리(등 뒤), 내 꼬리 두 마디 · 뺏은 꼬리 한 마디 길이
-  SHOW: 4,          // 뺏은 꼬리가 이만큼이면 벽 너머로도 모두에게 보임
-  NEST_R: 2.6,      // 둥지 크기
-  HANG: 1.0,        // 둥지에 이만큼 머물면 걸림
+  SHOW: 3,          // 뺏은 꼬리가 이만큼이면 벽 너머로도 모두에게 보임
+  NEST_R: 2.6,      // 둥지 크기 (둥지전)
+  HANG: 1.0,        // 둥지에 이만큼 머물면 걸림 (둥지전)
   LAST: 30, LAST_K: 2, // 마지막 30초는 두 배
   COUNT: 3,         // 출발 전 카운트다운
 };
 // 인원에 따라 맵 크기 (배)
 const sizeOf = (n) => (n >= 7 ? 1 : n >= 5 ? 0.9 : n >= 3 ? 0.78 : 0.68);
-// 한 번에 n개를 걸면: 1 · 3 · 6 · 10 · 15 … (많이 모아 걸수록 크게 뜀)
+// 모드: hunt(꼬리 사냥) = 뺏은 꼬리 하나에 1점, 뺏는 순간 바로 점수. nest(둥지전) = 뺏은 꼬리를 가운데 둥지에 걸어야 점수
+const KINDS = ['hunt', 'nest'];
+// 둥지전에서 한 번에 n개를 걸면: 1 · 3 · 6 · 10 · 15 … (많이 모아 걸수록 크게 뜀)
 const pay = (n) => { const k = Math.min(P.CAP, n); return k * (k + 1) / 2; };
 const NODES = P.CAP + 3;                 // 허리 + 내 꼬리 두 마디 + 뺏은 꼬리
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const TAU = Math.PI * 2;
 const wrap = (a) => { a %= TAU; return a > Math.PI ? a - TAU : a < -Math.PI ? a + TAU : a; };
-const reach = (ch) => P.D_MIN + (P.D_MAX - P.D_MIN) * clamp(ch / P.AIM_T, 0, 1); // ch초 눌렀으면 날아갈 거리
+// 이름 옆에 띄우는 점수. 꼬리 사냥: 그 사람을 잡으면 받는 점수(자기 꼬리 1개 + 달고 있는 n개). 둥지전: 지금 걸면 받을 점수
+const worth = (kind, n) => (kind === 'nest' ? (n ? pay(n) : 0) : n + 1);
 
 // ---------- 맵: 정원. 가운데 둥지, 네 귀퉁이가 같은 모양이라 어디서 태어나도 조건이 같음 ----------
 // boxes: 울타리(hedge, 높아서 안 보임) · 낮은 담(low, 넘겨다보이고 덮치기로 뛰어넘음) · rounds: 바위 · 나무 (못 지나감) · bushes: 들어가 숨는 덤불
@@ -114,6 +115,6 @@ function drag(tx, tz, n, x, z, yaw) {
 }
 function straight(tx, tz, x, z, yaw) { for (let j = 0; j < NODES; j++) { const q = P.HIP + (j < 3 ? j * P.OWN : 2 * P.OWN + (j - 2) * P.GAP); tx[j] = x - Math.sin(yaw) * q; tz[j] = z - Math.cos(yaw) * q; } }
 
-const API = { P, NODES, sizeOf, pay, clamp, wrap, reach, makeMap, solid, clear, inBush, drag, straight };
+const API = { P, NODES, KINDS, sizeOf, pay, worth, clamp, wrap, makeMap, solid, clear, inBush, drag, straight };
 if (typeof module === 'object' && module.exports) module.exports = API; else globalThis.Rules = API;
 })();

@@ -242,7 +242,7 @@ function onEvent(e) {
   if (e.k === 'steal') {
     if (world) bits.puff(e.x, e.z, colorOf(e.id), 12 + e.n * 2, 4.5);
     if (e.by === my.id) { me.st = 'run'; me.cd = P.CD; me.vx *= 0.5; me.vz *= 0.5; sfx.steal(e.n); flash('#ffd23a'); vibe([40, 30, 70]); toast(`${esc(nameOf(e.id))}의 꼬리${e.n > 1 ? ' ' + e.n + '개' : ''}!`, '#ffd23a'); }
-    else if (mine) { me.st = 'out'; me.outAt = performance.now(); me.by = e.by; me.held = false; sfx.lost(); flash('#ff3d5a'); vibe([220]); $('out').classList.add('on'); }
+    else if (mine) { me.st = 'out'; me.outAt = performance.now(); me.by = e.by; me.held = false; sfx.lost(); flash('#ff3d5a'); vibe([220]); $('out').innerHTML = ''; $('out').classList.add('on'); }
     else heard(e.x, e.z).steal(e.n);
     if (F && F.m === 'play' && (e.n >= 3 || mine || e.by === my.id)) feed(`${tag(e.by)} → ${tag(e.id)} 꼬리 ${e.n}개`);
   } else if (e.k === 'hang') {

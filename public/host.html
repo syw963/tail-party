@@ -282,7 +282,7 @@ $('stop').onclick = $('back').onclick = () => send({ t: 'stop' });
 let lastT = performance.now(), lastCount = 0, shake = 0;
 function draw(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000), T = now / 1000; lastT = now;
-  while (queue.length && queue[0][0] <= now) handle(queue.shift()[1]);
+  while (queue.length && queue[0][0] <= now) { const [at, m] = queue.shift(); if (m.t !== 'ev' || now - at < 1000) handle(m); } // (다른 탭을 보다 돌아왔으면 지나간 소리 · 글자는 한꺼번에 내지 않고 버림)
   if (!world) return; fitCamera();
   if (F) {
     const seen = new Set(), k = 1 - Math.exp(-28 * dt), x2 = F.k > 1; tails.begin();

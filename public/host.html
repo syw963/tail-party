@@ -4,317 +4,256 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TAIL PARTY</title>
-<link rel="icon" href="data:,">
 <style>
-  :root { --dim: rgba(255,255,255,.7); --panel: rgba(24,34,26,.8); --gold: #ffd23a; --red: #ff3d5a; }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #8fcf6a; color: #fff; font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; word-break: keep-all; }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-  button { font: inherit; color: #fff; border: 0; border-radius: 12px; cursor: pointer; }
-  .panel { background: var(--panel); border-radius: 18px; backdrop-filter: blur(6px); }
-
-  /* 대기실 */
-  #lobby { position: fixed; left: 16px; top: 56px; bottom: 16px; width: 308px; display: none; flex-direction: column; }
-  #lobby.on { display: flex; }
-  #lobby .in { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px 8px; scrollbar-width: thin; }
-  #lobby .foot { flex: none; padding: 8px 18px 16px; } /* (창이 낮아도 시작 버튼은 늘 보이게 따로 둠) */
-  #lobby h1 { margin: 0 0 2px; font-size: 30px; letter-spacing: 1px; }
-  #lobby h1 span { color: var(--gold); }
-  #lobby .sub { margin: 0 0 10px; color: var(--dim); font-size: 14px; }
-  #qr { display: block; width: 120px; height: 120px; padding: 7px; background: #fff; border-radius: 12px; margin: 0 auto 6px; }
-  #url { text-align: center; font-size: 15px; font-weight: 700; margin-bottom: 10px; word-break: break-all; }
-  #plist { list-style: none; margin: 0 0 12px; padding: 0; font-size: 15px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 10px; }
-  #plist li { display: flex; align-items: center; gap: 7px; padding: 3px 0; min-width: 0; white-space: nowrap; overflow: hidden; }
-  #plist i { width: 14px; height: 14px; border-radius: 50%; flex: none; }
-  #plist em { font-style: normal; color: var(--dim); font-size: 12px; margin-left: auto; }
-  #plist .off { opacity: .45; }
-  #plist .empty { color: var(--dim); font-size: 14px; grid-column: 1 / 3; }
-  .row { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; font-size: 15px; }
-  .row b { margin-left: auto; min-width: 22px; text-align: center; font-size: 18px; }
-  .step { width: 36px; height: 36px; background: rgba(255,255,255,.16); font-size: 20px; font-weight: 800; }
-  .seg { margin-left: auto; display: flex; background: rgba(255,255,255,.1); border-radius: 10px; padding: 3px; gap: 2px; }
-  .seg button { padding: 6px 11px; font-size: 14px; font-weight: 700; background: none; color: var(--dim); border-radius: 8px; }
-  .seg button.on { background: #fff; color: #1c2a1e; }
-  .seg.dim { opacity: .4; }
-  .how { margin: 4px 0 0; padding: 0; list-style: none; color: var(--dim); font-size: 13px; line-height: 1.5; }
-  .how b { color: #fff; }
-  #start { width: 100%; padding: 14px; font-size: 20px; font-weight: 800; background: #ff7a2f; }
-  #start:disabled { background: rgba(255,255,255,.14); color: var(--dim); cursor: default; }
-
-  /* 경기 중 위쪽 띠: 시간 + 점수순 이름표 */
-  #top { position: fixed; left: 16px; right: 16px; top: 12px; display: none; gap: 10px; align-items: stretch; }
-  #top.on { display: flex; }
-  .hub #top { left: 150px; }
-  #clock { flex: none; min-width: 112px; padding: 8px 16px; text-align: center; font-size: 32px; font-weight: 900; line-height: 1.05; font-variant-numeric: tabular-nums; }
-  #clock small { display: block; font-size: 13px; font-weight: 800; color: var(--gold); }
-  #clock.last { background: #d8372f; animation: beat 1s infinite; }
-  @keyframes beat { 0% { transform: scale(1.07); } 40% { transform: scale(1); } }
-  #chips { flex: 1; min-width: 0; display: flex; gap: 8px; }
-  .chip { flex: 1 1 0; min-width: 0; max-width: 200px; padding: 6px 12px; display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: center; border-bottom: 5px solid var(--c); transition: transform .2s; }
-  .chip .nm { grid-column: 1 / 3; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .chip .sc { font-size: 25px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
-  .chip .tl { font-size: 13px; font-weight: 800; color: var(--gold); text-align: right; white-space: nowrap; }
-  .chip.one .nm::before { content: '1등 '; color: var(--gold); }
-  .chip.out { opacity: .5; }
-  .chip.pop { transform: scale(1.09); }
-
-  #big { position: fixed; left: 0; right: 0; top: 17%; text-align: center; font-size: 104px; font-weight: 900; line-height: 1.05; text-shadow: 0 6px 0 rgba(0,0,0,.25), 0 0 30px rgba(0,0,0,.35); pointer-events: none; opacity: 0; transition: opacity .2s; }
-  #big.on { opacity: 1; }
-  #big small { display: block; font-size: 32px; }
-  #feed { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; pointer-events: none; }
-  #feed div { padding: 7px 14px; font-size: 16px; font-weight: 700; background: var(--panel); border-radius: 999px; animation: in .2s; }
-  @keyframes in { from { transform: translateX(30px); opacity: 0; } }
-  .pop3 { position: fixed; left: 0; top: 0; font-weight: 900; font-size: 30px; white-space: nowrap; pointer-events: none; opacity: 0; text-shadow: 0 3px 0 rgba(0,0,0,.35), 0 0 10px rgba(0,0,0,.4); }
-  #stop { position: fixed; left: 16px; bottom: 16px; padding: 8px 14px; font-size: 13px; background: rgba(24,34,26,.6); color: var(--dim); display: none; }
-  #stop.on { display: block; }
-
-  /* 결과 */
-  #board { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(620px, 94vw); max-height: calc(100vh - 24px); display: none; flex-direction: column; }
-  #board.on { display: flex; animation: pop .25s; }
-  @keyframes pop { from { transform: translate(-50%, -46%); opacity: 0; } }
-  #board .in { overflow-y: auto; padding: 18px 26px 6px; }
-  #board h2 { margin: 0; text-align: center; font-size: 22px; color: var(--gold); }
-  #board .champ { text-align: center; font-size: 44px; font-weight: 900; margin: 2px 0 10px; text-shadow: 0 4px 0 rgba(0,0,0,.25); }
-  #board .r { display: flex; align-items: center; gap: 12px; padding: 6px 12px; border-radius: 12px; font-size: 20px; font-weight: 700; }
-  #board .r.top { background: rgba(255,210,58,.18); }
-  #board .r u { text-decoration: none; width: 40px; color: var(--dim); font-size: 17px; }
-  #board .r i { width: 18px; height: 18px; border-radius: 50%; flex: none; }
-  #board .r .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #board .r .d { color: var(--dim); font-size: 14px; font-weight: 600; white-space: nowrap; }
-  #board .r .p { width: 78px; text-align: right; font-size: 24px; font-weight: 900; }
-  #board .r .p small { font-size: 14px; color: var(--dim); margin-left: 2px; }
-  #board .fun { margin: 10px 0 0; text-align: center; color: var(--dim); font-size: 15px; line-height: 1.6; }
-  #board .fun b { color: #fff; }
-  #board .btns { flex: none; display: flex; gap: 10px; padding: 12px 26px 18px; }
-  #board .btns button { flex: 1; padding: 13px; font-size: 18px; font-weight: 800; }
-  #again { background: #ff7a2f; } #back { background: rgba(255,255,255,.16); }
-  @media (max-height: 760px) { /* 창이 낮으면 결과를 조금 촘촘하게 */
-    #board .in { padding: 10px 24px 2px; } #board h2 { display: none; } #board .champ { font-size: 34px; margin-bottom: 4px; } #board .r { padding: 3px 12px; font-size: 18px; } #board .fun { margin-top: 4px; font-size: 14px; line-height: 1.45; } #board .btns { padding: 8px 24px 12px; } #board .btns button { padding: 10px; }
+  /* 페인트볼 파티 큰 화면과 같은 짜임: 왼쪽 QR · 오른쪽 참가자와 설정, 경기 중에는 왼쪽 점수판 · 오른쪽 중계 */
+  :root {
+    --bg: #14151c; --panel: #1f212c; --line: #323546; --text: #f4f2ea; --dim: #9a9cae; --main: #ff7a1a; --mainD: #b34f08; --gold: #ffd23a;
+    --font: ui-rounded, "SF Pro Rounded", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif;
   }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font); overflow: hidden; word-break: keep-all; }
+  button { font-family: var(--font); cursor: pointer; }
+  .splat { position: fixed; border-radius: 58% 42% 63% 37% / 45% 58% 42% 55%; opacity: .13; pointer-events: none; }
+  .s1 { width: 46vw; height: 40vw; background: var(--main); top: -18vw; left: -12vw; transform: rotate(18deg); }
+  .s2 { width: 38vw; height: 34vw; background: #2f8bff; bottom: -16vw; right: -10vw; transform: rotate(-30deg); }
+  .s3 { width: 12vw; height: 11vw; background: #3ddc5b; top: 8vh; right: 34vw; transform: rotate(50deg); }
+
+  .wrap {
+    position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+    gap: clamp(24px, 5vw, 80px); align-items: center; align-items: safe center; padding: clamp(20px, 4vh, 56px) clamp(28px, 6vw, 96px); max-width: 1500px; margin: 0 auto;
+  }
+  .hub .wrap { padding-top: 56px; }
+  .left { display: flex; flex-direction: column; gap: clamp(14px, 2.6vh, 28px); align-items: flex-start; }
+  h1 { margin: 0; font-size: clamp(40px, 6.2vw, 96px); line-height: .9; font-weight: 900; font-style: italic; letter-spacing: -.02em; }
+  h1 span { display: block; color: var(--main); }
+  .waiting { margin: 0; font-size: clamp(16px, 1.5vw, 22px); color: var(--dim); font-weight: 600; }
+  .dots::after { content: ''; animation: dots 1.5s steps(4, end) infinite; }
+  @keyframes dots { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
+  .qrcard { display: flex; gap: clamp(16px, 2vw, 28px); align-items: center; }
+  .qr { width: clamp(180px, 34vh, 340px); aspect-ratio: 1; background: #fff; border-radius: 22px; padding: 16px; flex: none; box-shadow: 10px 10px 0 var(--main); }
+  .qr img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; counter-reset: n; }
+  ol li { counter-increment: n; display: flex; gap: 12px; align-items: center; font-size: clamp(15px, 1.35vw, 20px); font-weight: 700; }
+  ol li::before { content: counter(n); flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--panel); border: 2px solid var(--line); display: grid; place-items: center; font-size: 15px; color: var(--dim); }
+  .url { font: 700 clamp(15px, 1.4vw, 21px) ui-monospace, "SF Mono", Menlo, monospace; background: var(--panel); padding: 9px 14px; border-radius: 10px; user-select: all; }
+  .hint { margin: 0; font-size: 14px; color: var(--dim); }
+
+  .right { display: flex; flex-direction: column; gap: 14px; max-height: 100%; min-height: 0; }
+  /* 창이 낮으면 가운데(모드 ~ 자리 목록)만 스크롤 → 위 제목과 아래 시작 버튼은 항상 화면 안 */
+  .rscroll { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .rscroll > * { flex-shrink: 0; }
+  .rscroll.more { -webkit-mask-image: linear-gradient(#000 calc(100% - 32px), transparent); mask-image: linear-gradient(#000 calc(100% - 32px), transparent); }
+  @media (max-width: 1560px) { .wrap { padding-bottom: max(clamp(20px, 4vh, 56px), 66px); } } /* 오른쪽 아래 소리 버튼이 시작 버튼을 가리지 않게 */
+  .head { display: flex; align-items: baseline; justify-content: space-between; }
+  h2 { margin: 0; font-size: clamp(20px, 2vw, 30px); font-weight: 900; letter-spacing: .08em; }
+  .count { font-size: clamp(18px, 1.7vw, 26px); font-weight: 800; color: var(--dim); }
+  .count b { color: var(--text); }
+  .modes { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
+  .modes button { height: 48px; border-radius: 14px; border: 2px solid var(--line); background: none; color: var(--dim); font-weight: 900; font-size: clamp(15px, 1.3vw, 18px); white-space: nowrap; }
+  .modes button.on { background: var(--text); border-color: var(--text); color: var(--bg); }
+  .modes .gear { width: 52px; font-size: 22px; padding: 0; }
+  .modes .gear.on { background: var(--panel); color: var(--text); }
+  .modehint { margin: -4px 0 0; font-size: 14px; color: var(--dim); font-weight: 600; min-height: 20px; }
+  /* 처음 하는 사람을 위한 그림 세 칸 */
+  .how { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .how div { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 14px; background: var(--panel); font-size: clamp(13px, 1.1vw, 16px); font-weight: 800; line-height: 1.25; }
+  .how svg { flex: none; width: clamp(38px, 3.4vw, 50px); height: auto; display: block; }
+  .how b { color: var(--gold); }
+  .settings { display: none; flex-direction: column; gap: 8px; padding: 14px; border-radius: 18px; background: var(--panel); }
+  .settings.on { display: flex; }
+  .settings h3 { margin: 0 0 4px; font-size: 15px; letter-spacing: .08em; color: var(--dim); }
+  .opt { display: flex; align-items: center; gap: 14px; padding: 6px 2px; user-select: none; }
+  .opt .tx { flex: 1; }
+  .opt .tx b { display: block; font-size: clamp(16px, 1.4vw, 19px); }
+  .opt .tx span { font-size: 13px; color: var(--dim); font-weight: 600; }
+  .sw { flex: none; width: 54px; height: 30px; border-radius: 15px; background: #3a3d50; position: relative; transition: background .15s; border: 0; padding: 0; }
+  .sw::after { content: ''; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .sw.on { background: #3ddc5b; }
+  .sw.on::after { transform: translateX(24px); }
+  .goalstep { flex: none; display: flex; align-items: center; gap: 6px; }
+  .goalstep button { width: 38px; height: 34px; border-radius: 11px; border: 2px solid var(--line); background: var(--bg); color: var(--text); font-weight: 900; font-size: 18px; padding: 0; }
+  .goalstep button:disabled { opacity: .35; cursor: default; }
+  .goalstep b { min-width: 60px; text-align: center; font-size: clamp(16px, 1.4vw, 19px); font-variant-numeric: tabular-nums; }
+  .botbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .botbar .bl { font-weight: 900; font-size: 16px; }
+  .botbar button { height: 36px; min-width: 36px; padding: 0 12px; border-radius: 11px; border: 2px solid var(--line); background: var(--panel); color: var(--text); font-weight: 900; font-size: 15px; }
+  .botbar button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .botbar b { min-width: 22px; text-align: center; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .botbar .sep { width: 8px; }
+  .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .slot { position: relative; height: clamp(40px, 6.4vh, 58px); border-radius: 16px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 2px dashed var(--line); color: #5f6278; font-size: clamp(14px, 1.2vw, 18px); font-weight: 700; min-width: 0; }
+  .slot.on { border: 2px solid transparent; background: var(--panel); color: var(--text); animation: pop .28s cubic-bezier(.2, 1.5, .4, 1); }
+  .slot.off { opacity: .45; }
+  @keyframes pop { from { transform: scale(.94); opacity: 0; } }
+  .blob { width: clamp(24px, 3.6vh, 32px); aspect-ratio: 1.08; border-radius: 58% 42% 63% 37% / 45% 58% 42% 55%; flex: none; background: var(--line); }
+  .slot .nm { flex: 1; font-size: clamp(16px, 1.5vw, 22px); font-weight: 900; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .slot .st { font-size: 13px; color: var(--dim); font-weight: 600; white-space: nowrap; }
+  .slot .aitag { font-size: 12px; font-weight: 900; color: var(--dim); padding: 2px 8px; border-radius: 8px; background: rgba(255,255,255,.08); }
+  .kick { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); border: 0; background: var(--panel); /* 색 점 위에 겹쳐서 띄움 */ color: #6c6f84; font-size: 22px; line-height: 1; padding: 6px 8px; border-radius: 8px; opacity: 0; }
+  .slot:hover .kick, .kick:focus-visible { opacity: 1; }
+  .kick:hover { color: #fff; background: #3a3d50; }
+  .start { flex: none; margin-top: 4px; margin-bottom: 7px; height: clamp(56px, 9vh, 76px); border: 0; border-radius: 20px; background: var(--main); color: #fff; font-weight: 900; font-size: clamp(20px, 2vw, 28px); box-shadow: 0 7px 0 var(--mainD); }
+  .start:active { transform: translateY(5px); box-shadow: 0 2px 0 var(--mainD); }
+  .start:disabled { background: #2b2d3b; box-shadow: 0 7px 0 #1d1f2a; color: #6c6f84; cursor: default; transform: none; }
+  .mute { position: fixed; right: 16px; bottom: 14px; z-index: 6; height: 40px; padding: 0 14px; border-radius: 12px; border: 2px solid var(--line); background: var(--bg); color: var(--text); font-weight: 800; font-size: 14px; }
+  .mute:hover { background: var(--panel); }
+
+  .game { position: fixed; inset: 0; background: var(--bg); display: none; grid-template-columns: clamp(240px, 24vw, 340px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .game.on { display: grid; }
+  .side { display: flex; flex-direction: column; gap: clamp(8px, 1.6vh, 14px); padding: clamp(16px, 3vh, 32px) clamp(16px, 2vw, 28px); border-right: 2px solid var(--line); min-height: 0; }
+  .hub .side { padding-top: 58px; }
+  .side h1 { font-size: clamp(26px, 2.6vw, 40px); }
+  .side h2 { margin-top: 4px; font-size: clamp(15px, 1.3vw, 19px); color: var(--dim); }
+  .timer { font-size: clamp(34px, 3.6vw, 56px); font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1; }
+  .timer small { font-size: .36em; margin-left: .5em; vertical-align: .35em; color: var(--gold); }
+  .timer.end { color: #ff5a59; }
+  .board { display: flex; flex-direction: column; gap: clamp(4px, .9vh, 8px); flex: 1; min-height: 0; overflow: auto; }
+  .brow { display: flex; align-items: center; gap: 10px; padding: clamp(3px, .8vh, 10px) 12px; border-radius: 14px; background: var(--panel); font-size: clamp(15px, min(1.5vw, 2.5vh), 22px); font-weight: 800; transition: background .3s; }
+  .brow.up { background: #4a3a1a; transition: none; }
+  .brow.off { opacity: .45; }
+  .brow .rk { width: 1em; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .brow .blob { width: 22px; }
+  .brow .nm { flex: 1; min-width: 0; line-height: 1.15; }
+  .brow .nm span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .brow .kd { display: block; font-size: .58em; color: var(--dim); font-weight: 700; white-space: nowrap; }
+  .brow .kd.hot { color: var(--gold); }
+  .brow .pt { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .feed { flex: none; display: flex; flex-direction: column; gap: 5px; height: 84px; justify-content: flex-end; overflow: hidden; }
+  .feed div { font-size: clamp(13px, 1.1vw, 16px); font-weight: 700; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ghost { flex: none; height: 46px; padding: 0 20px; border-radius: 14px; border: 2px solid var(--line); background: none; color: var(--text); font-weight: 800; font-size: 16px; }
+  .ghost:hover { background: var(--panel); }
+
+  .mapbox { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .mapbox canvas { position: absolute; display: block; }
+  #cv { inset: 0; width: 100%; height: 100%; display: none; }
+  #map { inset: 0; width: 100%; height: 100%; }
+  .cast3d #cv { display: block; }
+  .cast3d #map { z-index: 2; inset: auto 20px 68px auto; width: clamp(200px, 21%, 380px); height: clamp(130px, 26%, 290px); border-radius: 16px; background: rgba(20,21,28,.72); }
+  .live { position: absolute; left: 24px; top: 20px; z-index: 3; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px; border-radius: 12px; background: rgba(20,21,28,.78); font-weight: 900; font-size: 17px; }
+  .live i { width: 11px; height: 11px; border-radius: 50%; background: var(--main); animation: blink 1.4s infinite; }
+  .live small { font-size: 13px; color: var(--dim); font-weight: 700; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .castbtn { position: absolute; right: 20px; top: 20px; z-index: 4; height: 40px; padding: 0 16px; border-radius: 12px; border: 0; background: rgba(20,21,28,.78); color: #fff; font-weight: 800; font-size: 15px; }
+  .castbtn:hover { background: #323546; }
+  .who { position: absolute; left: 24px; bottom: 28px; z-index: 3; display: none; min-width: 210px; padding: 10px 18px 12px 22px; border-radius: 16px; background: rgba(20,21,28,.82); overflow: hidden; }
+  .cast3d .who.on { display: block; }
+  .who::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 9px; background: var(--c); }
+  .who b { display: block; font-size: clamp(20px, 2.1vw, 30px); font-weight: 900; line-height: 1.15; }
+  .who span { font-size: 15px; font-weight: 700; color: var(--dim); } .who span em { font-style: normal; color: var(--gold); font-weight: 900; }
+  .big { position: absolute; left: 0; right: 0; top: 22%; z-index: 3; text-align: center; font-size: clamp(48px, 7.4vw, 110px); font-weight: 900; line-height: 1.05; text-shadow: 0 6px 0 rgba(0,0,0,.25), 0 0 30px rgba(0,0,0,.5); pointer-events: none; opacity: 0; transition: opacity .2s; }
+  .big.on { opacity: 1; }
+  .big small { display: block; margin-top: .25em; font-size: .32em; }
+  .pop3 { position: absolute; left: 0; top: 0; z-index: 2; font-weight: 900; white-space: nowrap; pointer-events: none; opacity: 0; text-shadow: 0 3px 0 rgba(0,0,0,.35), 0 0 10px rgba(0,0,0,.4); }
+  .castnote { position: absolute; right: 20px; top: 70px; z-index: 4; display: none; max-width: 420px; padding: 9px 14px; border-radius: 12px; background: rgba(20,21,28,.86); color: #ffd84a; font-weight: 700; font-size: 15px; }
+  .castnote.on { display: block; }
+
+  .result { position: absolute; inset: 0; z-index: 5; display: none; flex-direction: column; align-items: center; justify-content: center; justify-content: safe center; gap: clamp(8px, 1.8vh, 16px); background: rgba(20,21,28,.86); text-align: center; padding: 20px 16px; overflow-y: auto; }
+  .result.on { display: flex; }
+  .result > *:not(.confetti) { position: relative; flex: none; }
+  .mvp { display: flex; flex-direction: column; align-items: center; gap: 2px; animation: mvpin .7s cubic-bezier(.2, 1.5, .4, 1); }
+  .mvp small { font-size: clamp(16px, 1.6vw, 24px); font-weight: 900; letter-spacing: .3em; margin-right: -.3em; color: #ffc21a; }
+  .mvp b { font-size: clamp(40px, 5.6vw, 84px); font-weight: 900; line-height: 1.05; }
+  .mvp span { font-size: clamp(14px, 1.3vw, 18px); color: var(--dim); font-weight: 700; }
+  @keyframes mvpin { from { transform: scale(.4); opacity: 0; } }
+  .result .list { display: flex; flex-direction: column; gap: clamp(4px, .9vh, 8px); width: min(560px, 86%); flex: 0 1 auto !important; min-height: 0; overflow-y: auto; text-align: left; }
+  .result .list.two { display: grid; grid-template-columns: 1fr 1fr; width: min(1000px, 94%); align-content: start; } /* 화면에 다 안 들어가면 두 줄로 */
+  .fun { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; } .fun div { padding: 6px 14px; border-radius: 12px; background: rgba(255,255,255,.08); font-size: clamp(13px, 1.1vw, 16px); font-weight: 700; color: var(--dim); } .fun b { font-weight: 900; }
+  .result .btns { display: flex; gap: 12px; margin-top: 4px; }
+  .result .start { margin: 0 0 7px; padding: 0 32px; height: 60px; font-size: 22px; }
+  .result .ghost { height: 60px; }
+  .confetti { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .confetti i { position: absolute; top: -20px; width: 10px; height: 16px; border-radius: 2px; animation: fall linear infinite; }
+  @keyframes fall { to { transform: translateY(105vh) rotate(720deg); } }
+
+  #net { position: fixed; top: 0; left: 0; right: 0; padding: 9px; background: #ffc21a; color: #14151c; font-weight: 800; text-align: center; transform: translateY(-110%); transition: transform .2s; z-index: 9; }
+  #net.on { transform: none; }
+  @media (max-width: 860px) { .wrap { grid-template-columns: 1fr; grid-template-rows: none; overflow: auto; height: auto; min-height: 100%; } body { overflow: auto; } .right { max-height: none; } .rscroll { overflow: visible; } .qr { width: 180px; } }
+  @media (prefers-reduced-motion: reduce) { .confetti { display: none; } .mvp, .slot.on { animation: none; } }
 </style>
 </head>
 <body>
-<canvas id="cv"></canvas>
-<div id="pops"></div>
+<div class="splat s1"></div><div class="splat s2"></div><div class="splat s3"></div>
+<button class="mute" id="mute"></button>
+<div id="net">서버와 연결이 끊겼어요. 터미널에서 서버가 켜져 있는지 확인해 주세요.</div>
 
-<div class="panel" id="lobby">
-  <div class="in">
-    <h1>TAIL <span>PARTY</span></h1>
-    <p class="sub">꼬리 뺏기 · 최대 8명</p>
-    <img id="qr" alt="QR" src="/qr.svg">
-    <div id="url"></div>
-    <ul id="plist"></ul>
-    <div class="row">봇 <button class="step" id="botm">−</button><b id="botn">0</b><button class="step" id="botp">+</button></div>
-    <div class="row">봇 실력 <div class="seg" id="lvl"><button data-v="easy">쉬움</button><button data-v="normal">보통</button><button data-v="hard">어려움</button></div></div>
-    <div class="row">시간 <div class="seg" id="tim"><button data-v="120">2분</button><button data-v="180">3분</button><button data-v="300">5분</button></div></div>
-    <ul class="how">
-      <li>폰에서 <b>꾹</b> 눌러 노리고 <b>떼면</b> 덮쳐요.</li>
-      <li>뒤 · 옆에서 잡으면 꼬리가 내 것! <b>앞에서는 막혀요.</b></li>
-      <li>가운데 <b>둥지</b>에 1초 있으면 점수가 돼요.</li>
-    </ul>
+<div class="wrap" id="lobby">
+  <div class="left">
+    <h1>TAIL<span>PARTY</span></h1>
+    <p class="waiting"><span class="dots">플레이어를 기다리는 중</span></p>
+    <div class="qrcard">
+      <div class="qr"><img id="qr" alt="접속용 QR 코드"></div>
+      <ol>
+        <li>이 컴퓨터와 같은 와이파이에 연결</li>
+        <li>폰 카메라로 QR 찍기</li>
+        <li>닉네임 정하고 참가</li>
+      </ol>
+    </div>
+    <div class="url" id="url">…</div>
+    <p class="hint">QR이 안 찍히면 폰 브라우저에 위 주소를 직접 입력하세요.</p>
   </div>
-  <div class="foot"><button id="start" disabled>시작</button></div>
+
+  <div class="right">
+    <div class="head"><h2>PLAYERS</h2><div class="count"><b id="n">0</b> / <span id="max">8</span></div></div>
+    <div class="rscroll" id="rscroll">
+      <div class="modes">
+        <button data-kind="hunt">꼬리 사냥</button>
+        <button data-kind="nest">둥지전</button>
+        <button id="gear" class="gear" title="설정" aria-label="설정">⚙</button>
+      </div>
+      <p class="modehint" id="modehint"></p>
+      <div class="how">
+        <div><svg viewBox="0 0 50 50"><path d="M9 17A18 18 0 0 1 41 17" fill="none" stroke="#ff3d5a" stroke-width="4" stroke-linecap="round"/><circle cx="25" cy="17" r="8" fill="#2f8bff"/><circle cx="25" cy="28" r="3.4" fill="#2f8bff"/><circle cx="25" cy="34" r="3" fill="#fff"/><path d="M25 49v-6m-4.5 3 4.5-5 4.5 5" fill="none" stroke="#ffd23a" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span><b>뒤로</b><br>다가가서</span></div>
+        <div><svg viewBox="0 0 50 50"><circle cx="25" cy="25" r="17" fill="none" stroke="#ffd23a" stroke-width="6"/><circle cx="25" cy="25" r="4" fill="#ffd23a"/></svg><span><b>노래지면</b><br>덮치기!</span></div>
+        <div id="how3"></div>
+      </div>
+      <div class="settings" id="settings">
+        <h3>설정</h3>
+        <div class="opt"><div class="tx"><b>한 판 시간</b><span>시간이 끝나면 점수로 승부</span></div><div class="goalstep"><button id="time-minus" aria-label="한 판 시간 줄이기">−</button><b id="time-v">3분</b><button id="time-plus" aria-label="한 판 시간 늘리기">+</button></div></div>
+        <div class="opt"><div class="tx"><b>마지막 30초 두 배</b><span>끝나기 직전에 뒤집을 수 있어요</span></div><button class="sw" id="x2" aria-label="마지막 30초 두 배"></button></div>
+      </div>
+      <div class="botbar">
+        <span class="bl">🤖 봇</span>
+        <button id="bot-minus" aria-label="봇 빼기">−</button><b id="bot-n">0</b><button id="bot-plus" aria-label="봇 추가">+</button>
+        <span class="sep"></span>
+        <button class="lv" data-lv="easy">쉬움</button><button class="lv" data-lv="normal">보통</button><button class="lv" data-lv="hard">어려움</button>
+      </div>
+      <div class="slots" id="slots"></div>
+    </div>
+    <button class="start" id="start" disabled>플레이어를 기다리는 중</button>
+  </div>
 </div>
-<div id="top"><div class="panel" id="clock"></div><div id="chips"></div></div>
-<div id="big"></div>
-<div id="feed"></div>
-<div class="panel" id="board"><div class="in" id="boardIn"></div><div class="btns"><button id="again">한 판 더</button><button id="back">대기실로</button></div></div>
-<button id="stop">대기실로</button>
+
+<div class="game" id="game">
+  <div class="side">
+    <h1>TAIL<span>PARTY</span></h1>
+    <div class="timer" id="timer">3:00</div>
+    <h2>SCOREBOARD</h2>
+    <div class="board" id="board"></div>
+    <div class="feed" id="feed"></div>
+    <button class="ghost" id="back">대기실로 돌아가기</button>
+  </div>
+  <div class="mapbox" id="box">
+    <canvas id="cv"></canvas>
+    <canvas id="map"></canvas>
+    <div id="pops"></div>
+    <div class="live"><i></i>중계 <small>4초 늦게</small></div>
+    <button class="castbtn" id="castmode">지도로 보기</button>
+    <div class="castnote" id="castnote"></div>
+    <div class="who" id="who"></div>
+    <div class="big" id="big"></div>
+    <div class="result" id="result">
+      <div class="confetti" id="confetti"></div>
+      <div class="mvp"><small>우승</small><b id="mvpname"></b><span id="mvpstat"></span></div>
+      <div class="list" id="final"></div>
+      <div class="fun" id="fun"></div>
+      <div class="btns"><button class="start" id="again">한 판 더</button><button class="ghost" id="back2">대기실로</button></div>
+    </div>
+  </div>
+</div>
 
 <script src="/hub.js"></script>
 <script src="/rules.js"></script>
-<script type="module">
-import { THREE, buildWorld, lights, Tails, Bits, label } from '/world.js';
-import { makeCharacter } from '/avatar.js';
-import { sfx } from '/sfx.js';
-const R = globalThis.Rules, { P, NODES, drag, straight, pay } = R;
-const DELAY = 4000;                  // 경기 중에는 큰 화면을 이만큼(ms) 늦게 보여 줌 → 화면을 보고 남의 자리를 엿볼 수 없음 (소리 · 시계 · 점수도 같이)
-
-const $ = (id) => document.getElementById(id);
-if (window.HUB) document.body.classList.add('hub'); // 왼쪽 위 '게임 고르기' 버튼 자리를 비워 둠
-let state = null, F = null;          // state: 참가자 · 단계, F: 가장 최근 판 모습
-const people = new Map();            // id → { name, color, bot }
-const colors = new Map();            // id → 색 (나간 사람 꼬리도 그려야 해서 따로 둠)
-const colorOf = (id) => colors.get(id) || '#999999';
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const tag = (id) => `<b style="color:${colorOf(id)}">${esc((people.get(id) || {}).name || '?')}</b>`;
-const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
-addEventListener('pointerdown', sfx.on); addEventListener('keydown', sfx.on);
-
-// ---------- 그림 준비 (정원 · 캐릭터 · 꼬리 그림은 폰과 같은 파일을 씀) ----------
-const renderer = new THREE.WebGLRenderer({ canvas: $('cv'), antialias: true });
-renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-const scene = new THREE.Scene(); scene.background = new THREE.Color('#79bd5a');
-const camera = new THREE.PerspectiveCamera(30, 1, 1, 400), V3 = new THREE.Vector3();
-lights(scene, true);
-const BIG = 1.5; // 캐릭터를 실제보다 크게 그림 (멀리서도 보이게)
-const tails = new Tails(scene, 8, true), bits = new Bits(scene, 160);
-let world = null, mapKey = '';
-
-// ---------- 카메라: 정원 전체가 늘 다 보이게 맞춤 (움직이지 않음) ----------
-let camKey = '';
-function fitCamera() {
-  const w = innerWidth, h = innerHeight, lobby = !state || state.mode === 'lobby', MAP = world.map;
-  const key = [w, h, lobby, MAP.hx].join(); if (key === camKey) return; camKey = key;
-  renderer.setSize(w, h, false); camera.aspect = w / h; camera.clearViewOffset(); camera.updateProjectionMatrix();
-  const L = lobby ? 336 : 0, T = lobby ? 10 : 84, B = 10; // 안내판 · 위쪽 띠가 가리는 만큼 (px)
-  const halfX = (w - L) / w * 0.985, bandY = (h - T - B) / h; // 쓸 수 있는 폭 · 높이 (화면 절반 = 1)
-  let x0 = 0, y0 = 0, y1 = 0;
-  for (let d = 30; d < 260; d += 0.5) {
-    camera.position.set(0, d * 0.92, d * 0.39); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
-    x0 = 0; y0 = 9; y1 = -9;
-    for (const sx of [-1, 1]) for (const [y, z] of [[1.4, -1], [0, 1], [1.4, 1]]) { V3.set(sx * (MAP.hx + 0.4), y, z * (MAP.hz + 0.4)).project(camera); x0 = Math.max(x0, Math.abs(V3.x)); y0 = Math.min(y0, V3.y); y1 = Math.max(y1, V3.y); }
-    if (x0 <= halfX && (y1 - y0) / 2 <= bandY) break;
-  }
-  const cy = (y0 + y1) / 2 * h / 2, want = (B - T) / 2; // 정원 가운데를 쓸 수 있는 자리의 가운데로 옮김
-  camera.setViewOffset(w, h, -L / 2, -(cy - want), w, h);
-}
-addEventListener('resize', () => { camKey = ''; });
-
-// ---------- 사람 ----------
-const actors = new Map();
-function makeActor(id) {
-  const p = people.get(id) || { name: '?', color: '#888888' }, av = makeCharacter({ name: p.name }, p.color), lb = label(p.name, p.color, true); av.mesh.castShadow = true; av.group.scale.setScalar(BIG); lb.scale.set(4.6, 0.96, 1); scene.add(av.group, lb);
-  return { av, lb, name: p.name, color: p.color, x: null, z: 0, yaw: 0, tx: new Array(NODES).fill(0), tz: new Array(NODES).fill(0) };
-}
-function dropActor(id) { const o = actors.get(id); if (!o) return; scene.remove(o.av.group, o.lb); o.av.mat.dispose(); o.lb.material.map.dispose(); actors.delete(id); }
-const pops = [];
-function pop3(x, y, z, html, color, size) { const d = document.createElement('div'); d.className = 'pop3'; d.innerHTML = html; d.style.color = color; if (size) d.style.fontSize = size + 'px'; $('pops').appendChild(d); pops.push({ d, x, y, z, t: 0 }); }
-
-// ---------- 화면 글자 ----------
-let bigT = 0;
-function big(html, ms, color) { const b = $('big'); b.innerHTML = html; b.style.color = color || '#fff'; b.classList.add('on'); clearTimeout(bigT); if (ms) bigT = setTimeout(() => b.classList.remove('on'), ms); }
-function feed(html) { const d = document.createElement('div'); d.innerHTML = html; $('feed').appendChild(d); setTimeout(() => d.remove(), 4500); while ($('feed').children.length > 4) $('feed').firstChild.remove(); }
-function paintState() {
-  const s = state; if (!s) return; const lobby = s.mode === 'lobby', over = s.mode === 'over';
-  $('lobby').classList.toggle('on', lobby); $('stop').classList.toggle('on', !lobby && !over); $('top').classList.toggle('on', !lobby);
-  $('url').textContent = s.url.replace(/^http:\/\//, '').replace(/\/$/, '');
-  $('plist').innerHTML = s.players.length ? s.players.map((p) => `<li class="${p.up ? '' : 'off'}"><i style="background:${p.color}"></i>${esc(p.name)}<em>${p.bot ? '봇' : p.up ? '' : '끊김'}</em></li>`).join('') : '<li class="empty">아직 아무도 없어요</li>';
-  $('botn').textContent = s.bots; $('lvl').classList.toggle('dim', !s.bots);
-  for (const b of $('lvl').children) b.classList.toggle('on', b.dataset.v === s.level);
-  for (const b of $('tim').children) b.classList.toggle('on', +b.dataset.v === s.time);
-  $('start').disabled = s.players.length < 2; $('start').textContent = s.players.length < 2 ? '2명부터 시작할 수 있어요' : `시작 (${s.players.length}명)`;
-  $('board').classList.toggle('on', over && !!s.last);
-  if (over && s.last) {
-    const R = s.last.rows, by = (k) => R.reduce((a, b) => (b[k] > a[k] ? b : a), R[0]), nm = (r) => `<b style="color:${r.color}">${esc(r.name)}</b>`, fun = [];
-    const a = by('steals'), b = by('best'), c = by('lost'), g = by('blocks');
-    if (a.steals) fun.push(`가장 많이 뺏은 사람 ${nm(a)} ${a.steals}개`); if (b.best > 1) fun.push(`가장 긴 꼬리 ${nm(b)} ${b.best}개`); if (c.lost) fun.push(`가장 많이 뺏긴 사람 ${nm(c)} ${c.lost}번`); if (g.blocks) fun.push(`가장 많이 막은 사람 ${nm(g)} ${g.blocks}번`);
-    $('boardIn').innerHTML = `<h2>경기 끝</h2><div class="champ" style="color:${s.last.color}">${esc(s.last.winner)} 우승!</div>`
-      + R.map((r) => `<div class="r${r.rank === 1 ? ' top' : ''}"><u>${r.rank}위</u><i style="background:${r.color}"></i><span class="nm">${esc(r.name)}</span><span class="d">뺏은 꼬리 ${r.steals}</span><span class="p">${r.score}<small>점</small></span></div>`).join('') + `<p class="fun">${fun.join('<br>')}</p>`;
-  }
-}
-const chips = new Map();
-let chipOrder = '', clockKey = '';
-function paintTop() {
-  if (!F || F.m === 'lobby') return;
-  const last = F.k > 1, sec = Math.ceil(F.m === 'count' ? F.left : F.left), ck = sec + '|' + last; // 남은 시간
-  if (ck !== clockKey) { clockKey = ck; $('clock').innerHTML = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}${last ? '<small>점수 두 배!</small>' : ''}`; $('clock').classList.toggle('last', last); if (F.m === 'play' && sec <= 5 && sec > 0) sfx.tick(); }
-  const box = $('chips'), rows = F.f.slice().sort((a, b) => b[7] - a[7] || a[0] - b[0]);
-  for (const [id, c] of chips) if (!F.f.some((f) => f[0] === id)) { c.el.remove(); chips.delete(id); chipOrder = ''; }
-  for (const f of rows) {
-    let c = chips.get(f[0]); const p = people.get(f[0]); if (!p) continue;
-    if (!c) { const el = document.createElement('div'); el.className = 'panel chip'; el.innerHTML = '<span class="nm"></span><span class="sc"></span><span class="tl"></span>'; box.appendChild(el); c = { el, k: '' }; chips.set(f[0], c); chipOrder = ''; }
-    const n = f[8].length, one = f[7] > 0 && f[7] === rows[0][7], k = [p.name, p.color, f[7], n, one, f[4] === 4].join('|'); if (k === c.k) continue;
-    c.k = k; c.el.style.setProperty('--c', p.color); c.el.children[0].textContent = p.name; c.el.children[1].textContent = f[7]; c.el.children[2].textContent = n ? '꼬리 ' + n : ''; c.el.classList.toggle('one', one); c.el.classList.toggle('out', f[4] === 4);
-  }
-  const o = rows.map((f) => f[0]).join(); if (o !== chipOrder) { chipOrder = o; for (const f of rows) { const c = chips.get(f[0]); if (c) box.appendChild(c.el); } }
-}
-function onEvents(list) {
-  const lobby = F && F.m === 'lobby';
-  for (const e of list) {
-    if (e.k === 'pounce') sfx.pounce();
-    else if (e.k === 'steal') {
-      sfx.steal(e.n); bits.puff(e.x, e.z, colorOf(e.id), 14 + e.n * 3, 5); pop3(e.x, 1.6, e.z, e.n > 1 ? `꼬리 ${e.n}개!` : '덥석!', colorOf(e.by), 24 + Math.min(8, e.n) * 4);
-      if (!lobby) { feed(`${tag(e.by)} → ${tag(e.id)} 꼬리 ${e.n}개`); if (e.n >= 5) big(`꼬리 ${e.n}개를 한 번에!<small>${tag(e.by)}</small>`, 1600); }
-      shake = Math.max(shake, 0.12 + e.n * 0.05);
-    } else if (e.k === 'hang') {
-      sfx.hang(e.n); for (const c of e.tail) world.hang(colorOf(c)); pop3(0, 3.4, 0, `+${e.pts}점`, colorOf(e.id), 34 + Math.min(10, e.n) * 5); bits.puff(0, 0, '#ffd23a', 6 + e.n * 2, 3);
-      const c = chips.get(e.id); if (c) { c.el.classList.add('pop'); setTimeout(() => c.el.classList.remove('pop'), 350); }
-      if (!lobby && e.n >= 3) feed(`${tag(e.id)} 둥지에 ${e.n}개 걸고 <b style="color:var(--gold)">+${e.pts}점</b>`);
-    } else if (e.k === 'miss' || e.k === 'wall') { sfx.miss(); bits.puff(e.x, e.z, '#cdb27a', 5, 2.4); }
-    else if (e.k === 'block' || e.k === 'clash') { sfx.bonk(); bits.puff(e.x, e.z, '#ffe27a', 7, 4); pop3(e.x, 2.4, e.z, e.k === 'block' ? '막힘!' : '쿵!', '#fff', 26); }
-    else if (e.k === 'lead') { sfx.lead(); feed(`새 1등 ${tag(e.id)}`); }
-    else if (e.k === 'go') { big('출발!', 800); sfx.beep(true); }
-    else if (e.k === 'last') { big('마지막 30초!<small>둥지 점수가 두 배</small>', 2400, '#ffd23a'); sfx.last(); }
-    else if (e.k === 'over') { $('big').classList.remove('on'); sfx.end(); }
-  }
-}
-
-// ---------- 서버 ----------
-let ws = null, retry = 0;
-function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
-function connect() {
-  ws = new WebSocket('ws://' + location.host + '/ws');
-  ws.onopen = () => { retry = 0; send({ t: 'host' }); };
-  ws.onmessage = (ev) => {
-    let m; try { m = JSON.parse(ev.data); } catch { return; }
-    if (m.t === 'state') { // 경기가 시작되면 그때부터 4초씩 늦게, 대기실로 돌아오면 바로
-      if (m.mode === 'lobby') { late = 0; queue.length = 0; }
-      else if (!late || (m.mode === 'count' && live !== 'count')) { late = DELAY; big('폰을 보세요!<small>이 화면은 4초 늦게 중계해요</small>', DELAY - 200); $('lobby').classList.remove('on'); $('board').classList.remove('on'); }
-      live = m.mode;
-    }
-    if (late) queue.push([performance.now() + late, m]); else handle(m);
-  };
-  ws.onclose = () => { retry = Math.min(retry + 1, 6); setTimeout(connect, 500 * retry); };
-  ws.onerror = () => { try { ws.close(); } catch { /* 무시 */ } };
-}
-const queue = []; let late = 0, live = 'lobby';
-function handle(m) {
-  if (m.t === 'f') { F = m; return; }
-  if (m.t === 'ev') return onEvents(m.e);
-  if (m.t !== 'state') return;
-  state = m; people.clear(); for (const [id, c] of m.gone) colors.set(id, c); for (const p of m.players) { people.set(p.id, p); colors.set(p.id, p.color); }
-  for (const [id, f] of actors) { const p = people.get(id); if (!p || p.name !== f.name || p.color !== f.color) dropActor(id); } // (이름 · 색이 바뀌면 다시 만듦)
-  const k = JSON.stringify(m.map); if (k !== mapKey) { mapKey = k; if (world) world.dispose(); world = buildWorld(scene, m.map, { shadow: true }); camKey = ''; }
-  if (m.mode === 'lobby' || m.mode === 'count') { if (m.mode === 'lobby') { $('big').classList.remove('on'); $('feed').innerHTML = ''; } world.clearHung(); }
-  paintState();
-}
-connect();
-$('botm').onclick = () => state && send({ t: 'bots', n: Math.max(0, state.bots - 1) });
-$('botp').onclick = () => state && send({ t: 'bots', n: Math.min(state.max - 1, state.bots + 1) });
-for (const b of $('lvl').children) b.onclick = () => send({ t: 'level', v: b.dataset.v });
-for (const b of $('tim').children) b.onclick = () => send({ t: 'time', v: +b.dataset.v });
-$('start').onclick = $('again').onclick = () => send({ t: 'start' });
-$('stop').onclick = $('back').onclick = () => send({ t: 'stop' });
-
-// ---------- 매 화면 ----------
-let lastT = performance.now(), lastCount = 0, shake = 0;
-function draw(now) {
-  const dt = Math.min(0.05, (now - lastT) / 1000), T = now / 1000; lastT = now;
-  while (queue.length && queue[0][0] <= now) { const [at, m] = queue.shift(); if (m.t !== 'ev' || now - at < 1000) handle(m); } // (다른 탭을 보다 돌아왔으면 지나간 소리 · 글자는 한꺼번에 내지 않고 버림)
-  if (!world) return; fitCamera();
-  if (F) {
-    const seen = new Set(), k = 1 - Math.exp(-28 * dt), x2 = F.k > 1; tails.begin();
-    for (const [id, x, z, yaw, st, bit, , , tail] of F.f) {
-      seen.add(id); let f = actors.get(id); if (!f) { f = makeActor(id); actors.set(id, f); }
-      const out = st === 4, shown = tail.length >= P.SHOW, hid = (bit & 1) > 0 && !shown, px = f.x, pz = f.z;
-      if (f.x === null || out || f.out || Math.hypot(x - f.x, z - f.z) > 4) { f.x = x; f.z = z; f.yaw = yaw; straight(f.tx, f.tz, x, z, yaw); } else { f.x += (x - f.x) * k; f.z += (z - f.z) * k; f.yaw += wrap(yaw - f.yaw) * k; }
-      f.out = out; const mv = px === null ? 0 : Math.hypot(f.x - px, f.z - pz), n = 3 + tail.length; drag(f.tx, f.tz, n, f.x, f.z, f.yaw);
-      f.av.group.visible = f.lb.visible = !out && !hid; f.av.group.position.set(f.x, 0, f.z); f.av.group.rotation.y = f.yaw + Math.PI; f.av.animate(dt, mv, st, true); f.av.mat.emissive.setScalar((bit & 2) ? 0.35 + 0.25 * Math.sin(T * 14) : 0);
-      f.lb.position.set(f.x, 3.9, f.z); f.lb.userData.set(tail.length ? pay(tail.length) * F.k : 0, x2);
-      for (const b of world.bushes) if (Math.hypot(b.x - f.x, b.z - f.z) < b.r + 0.3 && mv > 0.01 && !out) b.want = 1; // 풀이 흔들림
-      if (out) continue; const cols = tail.map(colorOf);
-      for (let j = 1; j < n; j++) { // 꼬리 (멀리서 보이게 굵게). 숨은 사람은 덤불 밖으로 나온 마디만
-        const X = f.tx[j], Z = f.tz[j], dx = X - f.tx[j - 1], dz = Z - f.tz[j - 1]; if (hid && world.map.bushes.some((b) => Math.hypot(b.x - X, b.z - Z) < b.r)) continue;
-        const y = 0.75 + Math.sin(T * 7 - j * 0.8) * 0.08; tails.put(X, y, Z, dx, dz, j === 1 ? 0.27 : 0.38, 1.2, j < 3 ? f.color : cols[j - 3]);
-        if (j === n - 1) { const d = Math.hypot(dx, dz) || 1; tails.put(X + dx / d * 0.24, y, Z + dz / d * 0.24, dx, dz, 0.28, 1.1, '#fffaf0'); }
-      }
-    }
-    for (const id of [...actors.keys()]) if (!seen.has(id)) dropActor(id);
-    tails.end();
-    if (F.m === 'count') { const n = Math.ceil(-F.c); if (n !== lastCount && n > 0) { lastCount = n; big(String(n), 900); sfx.beep(false); } } else lastCount = 0;
-    world.update(dt, T, x2, -1); paintTop();
-  }
-  bits.update(dt);
-  shake *= Math.exp(-8 * dt); const sx = (Math.random() - 0.5) * shake, sz = (Math.random() - 0.5) * shake; camera.position.x += sx; camera.position.z += sz;
-  renderer.render(scene, camera);
-  for (let i = pops.length - 1; i >= 0; i--) { const p = pops[i]; p.t += dt; if (p.t > 1.1) { p.d.remove(); pops.splice(i, 1); continue; } V3.set(p.x, p.y + p.t * 1.6, p.z).project(camera); p.d.style.transform = `translate(${(V3.x + 1) / 2 * innerWidth}px,${(1 - V3.y) / 2 * innerHeight}px) translate(-50%,-50%) scale(${p.t < 0.12 ? 0.6 + p.t * 4 : 1})`; p.d.style.opacity = p.t > 0.7 ? (1.1 - p.t) / 0.4 : 1; }
-  camera.position.x -= sx; camera.position.z -= sz;
-}
-function frame(now) { requestAnimationFrame(frame); if (!window.__hold) draw(now); }
-requestAnimationFrame(frame);
-window.__tail = { draw, get F() { return F; }, renderer }; // (화면 시험용)
-</script>
+<script type="module" src="/host.js"></script>
 </body>
 </html>

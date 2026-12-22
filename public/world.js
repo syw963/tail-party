@@ -102,8 +102,8 @@ export function buildWorld(scene, map, o = {}) {
   const trunks = [], leaves = [];
   const tree = (x, z, s, cols, r) => { trunks.push([x, 1.35 * s, z, (r || 0.32) * s * 0.9, 2.7 * s, (r || 0.32) * s * 0.9, rnd() * 6, '#8a5d37']); for (const [a, y, b, q] of [[0, 3.4, 0, 1.55], [0.85, 2.95, 0.3, 1.05], [-0.8, 3.05, -0.35, 1.1], [0.1, 4.25, -0.2, 1.05], [-0.2, 2.9, 0.85, 0.95]]) leaves.push([x + a * s, y * s, z + b * s, q * s, q * s * 0.86, q * s, rnd() * 6, pick(cols)]); };
   for (const q of map.rounds) if (q.k === 'tree') tree(q.x, q.z, 1, AREA[q.area].leaf, q.r);
-  const back = o.shadow ? 0 : 1, n1 = 13, n2 = 10; // (큰 화면은 위에서 보니 앞쪽 나무가 화면을 가리지 않게 뺌)
-  for (let i = 0; i < n1; i++) { const x = -hx - 3 + (2 * hx + 6) * i / (n1 - 1); tree(x + rnd(), -hz - 4 - rnd() * 4, 1.2 + rnd() * 0.6, GREEN); if (back) tree(x + rnd(), hz + 4 + rnd() * 4, 1.2 + rnd() * 0.6, GREEN); }
+  const n1 = 13, n2 = 10;
+  for (let i = 0; i < n1; i++) { const x = -hx - 3 + (2 * hx + 6) * i / (n1 - 1); tree(x + rnd(), -hz - 4 - rnd() * 4, 1.2 + rnd() * 0.6, GREEN); tree(x + rnd(), hz + 4 + rnd() * 4, 1.2 + rnd() * 0.6, GREEN); }
   for (let i = 0; i < n2; i++) for (const s of [-1, 1]) tree(s * (hx + 4 + rnd() * 4), -hz + 2 * hz * i / (n2 - 1), 1.2 + rnd() * 0.6, GREEN);
   add(instanced(new THREE.CylinderGeometry(0.75, 1, 1, 7), lam('#ffffff'), trunks, o.shadow));
   const flat = lam('#ffffff', { flatShading: true }); add(instanced(ICO, flat, leaves.concat(clump), o.shadow));
@@ -122,21 +122,23 @@ export function buildWorld(scene, map, o = {}) {
     const m = instanced(ICO, bushMat, L, o.shadow); m.position.set(b.x, 0, b.z); add(m); bushes.push({ m, x: b.x, z: b.z, r: b.r, shake: 0, want: 0 });
   }
   // 둥지: 나뭇가지 고리 + 짚 바닥 + 꼬리를 거는 장대 + 멀리서도 보이는 빛기둥
-  const R = map.nest.r, straw = add(new THREE.Mesh(new THREE.CircleGeometry(R, 32).rotateX(-Math.PI / 2), lam('#e8c67e'))); straw.position.y = 0.03; straw.receiveShadow = !!o.shadow; straw.renderOrder = 2;
-  for (let i = 0; i < 5; i++) { const t = add(new THREE.Mesh(new THREE.TorusGeometry(R * (0.98 + rnd() * 0.06), 0.09 + rnd() * 0.04, 5, 34), lam(['#8f6236', '#a87642', '#7a5230'][i % 3]))); t.rotation.set(-Math.PI / 2 + (rnd() - 0.5) * 0.07, (rnd() - 0.5) * 0.07, rnd() * 6); t.position.y = 0.08 + i * 0.045; t.castShadow = !!o.shadow; }
-  const pole = add(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 5.2, 8), lam('#8a5d37'))); pole.position.y = 2.6; pole.castShadow = !!o.shadow;
-  const ring = add(new THREE.Mesh(new THREE.RingGeometry(1.06, 1.3, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffd23a', transparent: true, opacity: 0.4, depthWrite: false }))); ring.scale.setScalar(R); ring.position.y = 0.05; ring.renderOrder = 3;
-  const hung = instanced(SPH, lam('#ffffff'), Array.from({ length: 72 }, () => [0, 0, 0, 1, 1, 1, 0, '#ffffff'])); hung.count = 0; hung.castShadow = !!o.shadow; add(hung); let hungN = 0;
+  const NG = new THREE.Group(), addN = (q) => { NG.add(q); return q; }; g.add(NG); // (꼬리 사냥에서는 통째로 숨김)
+  const R = map.nest.r, straw = addN(new THREE.Mesh(new THREE.CircleGeometry(R, 32).rotateX(-Math.PI / 2), lam('#e8c67e'))); straw.position.y = 0.03; straw.receiveShadow = !!o.shadow; straw.renderOrder = 2;
+  for (let i = 0; i < 5; i++) { const t = addN(new THREE.Mesh(new THREE.TorusGeometry(R * (0.98 + rnd() * 0.06), 0.09 + rnd() * 0.04, 5, 34), lam(['#8f6236', '#a87642', '#7a5230'][i % 3]))); t.rotation.set(-Math.PI / 2 + (rnd() - 0.5) * 0.07, (rnd() - 0.5) * 0.07, rnd() * 6); t.position.y = 0.08 + i * 0.045; t.castShadow = !!o.shadow; }
+  const pole = addN(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 5.2, 8), lam('#8a5d37'))); pole.position.y = 2.6; pole.castShadow = !!o.shadow;
+  const ring = addN(new THREE.Mesh(new THREE.RingGeometry(1.06, 1.3, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffd23a', transparent: true, opacity: 0.4, depthWrite: false }))); ring.scale.setScalar(R); ring.position.y = 0.05; ring.renderOrder = 3;
+  const hung = instanced(SPH, lam('#ffffff'), Array.from({ length: 72 }, () => [0, 0, 0, 1, 1, 1, 0, '#ffffff'])); hung.count = 0; hung.castShadow = !!o.shadow; addN(hung); let hungN = 0;
   let beam = null;
   if (o.far) {
     const [c, x] = canvas(8, 128), gr = x.createLinearGradient(0, 0, 0, 128); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(255,255,255,1)'); x.fillStyle = gr; x.fillRect(0, 0, 8, 128);
-    beam = add(new THREE.Mesh(new THREE.CylinderGeometry(R * 0.5, R * 0.8, 15, 20, 1, true), new THREE.MeshBasicMaterial({ color: '#ffe88a', map: texture(c), transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, fog: false }))); beam.position.y = 7.5; beam.renderOrder = 6;
+    beam = addN(new THREE.Mesh(new THREE.CylinderGeometry(R * 0.5, R * 0.8, 15, 20, 1, true), new THREE.MeshBasicMaterial({ color: '#ffe88a', map: texture(c), transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, fog: false }))); beam.position.y = 7.5; beam.renderOrder = 6;
     add(sky());
     const hills = []; for (let i = 0; i < 16; i++) { const a = i / 16 * 6.283 + rnd() * 0.2, d = 74 + rnd() * 14; hills.push([Math.sin(a) * d, -3, Math.cos(a) * d, 20 + rnd() * 10, 11 + rnd() * 9, 20 + rnd() * 8, rnd() * 6, pick(['#7dbb7c', '#8fc790', '#74b27a'])]); } add(instanced(ICO, flat, hills));
   }
   return {
     g, map, bushes,
     hang(color) { const i = hungN % 72, a = i * 0.9, r = 0.4; hung.setMatrixAt(i, M4.compose(V3.set(Math.sin(a) * r, 0.7 + (i / 72) * 4.3, Math.cos(a) * r), Q.identity(), S3.set(0.27, 0.27, 0.27))); hung.setColorAt(i, C3.set(color)); hungN++; hung.count = Math.min(72, hungN); hung.instanceMatrix.needsUpdate = true; hung.instanceColor.needsUpdate = true; },
+    setNest(on) { NG.visible = on; }, // 둥지전에서만 둥지가 보임
     clearHung() { hungN = 0; hung.count = 0; },
     // inside: 내가 들어가 있는 덤불 번호 (-1이면 없음), near: 둥지까지 거리(가까우면 빛기둥을 흐리게)
     update(dt, T, x2, inside, near) {

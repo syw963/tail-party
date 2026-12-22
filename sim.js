@@ -15,6 +15,8 @@ function createWorld() {
     dur: 180,        // 한 판 시간
     map: makeMap(0.78),
     list: [],        // 뛰는 사람 · 봇
+    kind: 'hunt',    // 모드: hunt(꼬리 사냥, 뺏으면 바로 점수) · nest(둥지전)
+    x2: true,        // 마지막 30초 두 배
     leader: null,    // 지금 혼자 1등인 id
     rows: null,      // 끝났을 때 순위
     ev: [],          // 이번에 일어난 일 (서버가 읽고 비움)
@@ -22,12 +24,12 @@ function createWorld() {
 }
 function add(w, id, opt) {
   const f = {
-    id, bot: opt && opt.bot ? newBot(opt.bot) : null,
+    id, bot: opt && opt.bot ? newBot(opt.bot) : null, dummy: (opt && opt.dummy) || null, // dummy: 대기실 연습 인형 { x, z, tail }
     x: 0, z: 0, yaw: 0, v: 0, kx: 0, kz: 0, // v: 앞으로 가는 속도(봇), kx · kz: 튕겨서 밀리는 속도(봇)
     seq: 0,          // 태어난 횟수. 폰이 보낸 자리가 태어나기 전 것이면 버림
-    ix: 0, iz: 0, held: false, // 봇의 스틱 · 버튼
-    st: 'run',       // run · aim(노리는 중) · fly(덮치는 중) · down(넘어짐) · out(뺏겨서 사라짐)
-    ch: 0, dist: 0, tm: 0, cd: 0, safe: 0, hang: 0, hid: false, flyAt: 0,
+    ix: 0, iz: 0,    // 봇의 스틱
+    st: 'run',       // run · fly(덮치는 중) · down(넘어짐) · out(뺏겨서 사라짐)
+    dist: 0, tm: 0, cd: 0, safe: 0, hang: 0, hid: false, flyAt: 0,
     tail: [],        // 뺏은 꼬리: 원래 주인 id 목록 (앞이 먼저 뺏은 것)
     tx: new Array(NODES).fill(0), tz: new Array(NODES).fill(0), hist: [],
     score: 0, steals: 0, lost: 0, best: 0, blocks: 0, by: null,
@@ -38,11 +40,12 @@ function add(w, id, opt) {
 function remove(w, id) { const i = w.list.findIndex((f) => f.id === id); if (i >= 0) w.list.splice(i, 1); }
 const get = (w, id) => w.list.find((f) => f.id === id) || null;
 const nodeCount = (f) => 3 + f.tail.length;        // 허리(0) 포함
-const lastK = (w) => (w.mode === 'play' && w.dur - w.t <= P.LAST ? P.LAST_K : 1);
-const worth = (w, f) => pay(f.tail.length) * lastK(w); // 지금 걸면 받을 점수
+const lastK = (w) => (w.x2 && w.mode === 'play' && w.dur - w.t <= P.LAST ? P.LAST_K : 1);
+const cap = (w) => (w.kind === 'nest' ? P.CAP : P.CAP_HUNT);
 
 // 다른 사람에게서 가장 먼 자리에 태어남
 function spawn(w, f) {
+  if (f.dummy) { put(w, f, f.dummy.x, f.dummy.z, Math.random() * TAU); f.tail = f.dummy.tail.slice(); straight(f.tx, f.tz, f.x, f.z, f.yaw); return; }
   const m = w.map; let best = null, bd = -1;
   for (let k = 0; k < 24; k++) {
     const x = (Math.random() * 2 - 1) * (m.hx - 1.5), z = (Math.random() * 2 - 1) * (m.hz - 1.5);
@@ -61,15 +64,18 @@ function openYaw(m, x, z) {
 }
 function put(w, f, x, z, yaw) {
   f.x = x; f.z = z; f.yaw = yaw; f.v = f.kx = f.kz = 0; f.seq++;
-  f.st = 'run'; f.ch = f.dist = f.tm = f.cd = f.hang = 0; f.tail = []; f.hid = false; f.hist.length = 0;
+  f.st = 'run'; f.dist = f.tm = f.cd = f.hang = 0; f.tail = []; f.hid = false; f.hist.length = 0;
   straight(f.tx, f.tz, x, z, yaw);
-  if (!f.bot) w.ev.push({ k: 'spawn', id: f.id, s: f.seq, x, z, yaw });
+  if (!f.bot && !f.dummy) w.ev.push({ k: 'spawn', id: f.id, s: f.seq, x, z, yaw });
 }
 function toLobby(w) {
   w.mode = 'lobby'; w.t = 0; w.rows = null; w.leader = null; w.map = makeMap(0.78);
   for (const f of w.list) { f.score = f.steals = f.lost = f.best = f.blocks = 0; f.safe = 0; spawn(w, f); }
 }
+// 대기실 연습 인형: 제자리에서 천천히 돌아서 앞 · 뒤를 익힐 수 있음. 경기에는 안 나옴
+function addDummies(w, list) { for (const d of list) add(w, d.id, { dummy: d }); }
 function startMatch(w, dur) {
+  w.list = w.list.filter((f) => !f.dummy);
   const n = w.list.length; if (n < 2) return false;
   w.mode = 'count'; w.t = -P.COUNT; w.dur = dur || w.dur; w.map = makeMap(sizeOf(n)); w.rows = null; w.leader = null;
   const m = w.map, order = w.list.slice().sort(() => Math.random() - 0.5), a0 = Math.random() * TAU; // 자리는 매 판 섞음
@@ -77,7 +83,7 @@ function startMatch(w, dur) {
     const a = a0 + (k / n) * TAU; let x = Math.sin(a) * (m.hx - 1.6), z = Math.cos(a) * (m.hz - 1.6);
     for (let i = 0; i < 4; i++) { solid(m, x, z, P.R + 0.4, false, tmp); x = tmp[0]; z = tmp[1]; }
     put(w, f, x, z, openYaw(m, x, z));
-    f.score = f.steals = f.lost = f.best = f.blocks = 0; f.safe = 0; f.held = false; f.by = null;
+    f.score = f.steals = f.lost = f.best = f.blocks = 0; f.safe = 0; f.by = null;
     if (f.bot) { f.bot.t = 0.2 + Math.random() * 0.4; f.bot.path = null; }
   });
   w.ev.push({ k: 'count' });
@@ -95,13 +101,8 @@ function move(w, f, s, x, z, yaw, vt) {
   const x0 = f.x, z0 = f.z; f.x = x; f.z = z; f.yaw = yaw;
   if (f.st === 'fly') sweep(w, f, x0, z0, x, z, clamp(vt || w.now, w.now - 700, w.now));
 }
-function aim(w, f, on) {
-  if (frozen(w)) return;
-  if (on && f.st === 'run') { f.st = 'aim'; f.ch = 0; w.ev.push({ k: 'aim', id: f.id }); }
-  else if (!on && f.st === 'aim') f.st = 'run';
-}
 function dash(w, f, yaw, vt) {
-  if (frozen(w) || (f.st !== 'aim' && f.st !== 'run')) return;
+  if (frozen(w) || f.st !== 'run') return;
   f.yaw = yaw; f.st = 'fly'; f.flyAt = w.now; f.safe = 0; w.ev.push({ k: 'pounce', id: f.id });
   sweep(w, f, f.x, f.z, f.x, f.z, clamp(vt || w.now, w.now - 700, w.now));
 }
@@ -124,8 +125,7 @@ function step(w) {
     if (f.safe > 0) f.safe -= h;
     if (f.cd > 0) f.cd -= h;
     if (f.st === 'down') { f.tm -= h; if (f.tm <= 0) { f.st = 'run'; f.cd = P.CD; } }
-    if (f.st === 'aim') f.ch = Math.min(P.AIM_T, f.ch + h);
-    if (f.bot) {
+    if (f.dummy) { f.yaw = wrap(f.yaw + 0.6 * h); f.safe = 0; } else if (f.bot) {
       if (!fz) botThink(w, f, h);
       if (f.st === 'fly') botFly(w, f, h);
       else if (f.st !== 'down') walk(f, h, fz);
@@ -133,7 +133,7 @@ function step(w) {
       solid(w.map, f.x, f.z, P.R, f.st === 'fly', tmp); f.x = tmp[0]; f.z = tmp[1];
     } else if (f.st === 'fly' && w.now - f.flyAt > 900) fall(w, f, 'miss'); // (폰이 끊겨서 떨어졌다는 말이 안 온 경우)
     drag(f.tx, f.tz, nodeCount(f), f.x, f.z, f.yaw); nest(w, f, h, fz);
-    f.hid = (f.st === 'run' || f.st === 'aim') && inBush(w.map, f.x, f.z);
+    f.hid = f.st === 'run' && inBush(w.map, f.x, f.z);
     f.hist.push({ t: w.now, x: f.x, z: f.z, yaw: f.yaw, n: nodeCount(f), tx: f.tx.slice(), tz: f.tz.slice() }); if (f.hist.length > HIST) f.hist.shift();
   }
   for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) if (L[i].bot && L[j].bot) apart(L[i], L[j]);
@@ -147,11 +147,10 @@ function walk(f, h, fz) {
     f.yaw = wrap(f.yaw + clamp(d, -r, r));
     v = P.V * f.bot.L.run * m * Math.max(0, Math.cos(d)); // 급하게 꺾는 동안은 느려짐
   }
-  if (f.st === 'aim') v *= P.AIM_V;
   f.v += clamp(v - f.v, -P.ACC * h, P.ACC * h);
   f.x += Math.sin(f.yaw) * f.v * h; f.z += Math.cos(f.yaw) * f.v * h;
 }
-function fall(w, f, why) { f.st = 'down'; f.tm = why === 'block' || why === 'clash' ? P.DOWN_BLOCK : P.DOWN; f.v = 0; f.ch = 0; w.ev.push({ k: why, id: f.id, x: f.x, z: f.z }); }
+function fall(w, f, why) { f.st = 'down'; f.tm = why === 'block' || why === 'clash' ? P.DOWN_BLOCK : P.DOWN; f.v = 0; w.ev.push({ k: why, id: f.id, x: f.x, z: f.z }); }
 function botFly(w, f, h) {
   const d = Math.min(P.FLY_V * h, f.dist), x0 = f.x, z0 = f.z;
   solid(w.map, f.x + Math.sin(f.yaw) * d, f.z + Math.cos(f.yaw) * d, P.R, true, tmp); f.x = tmp[0]; f.z = tmp[1]; f.dist -= d; const hit = tmp[2];
@@ -188,14 +187,16 @@ function bump(w, f, o, ux, uz) {
 // 뺏기: 상대 꼬리가 통째로 내 꼬리 끝에 붙음
 function steal(w, f, o) {
   const got = [o.id, ...o.tail], n = got.length;
-  f.tail = f.tail.concat(got).slice(0, P.CAP); f.steals += n; f.best = Math.max(f.best, f.tail.length);
-  f.st = 'run'; f.cd = P.CD; f.v = 4; f.hang = 0; f.ch = 0;
-  o.st = 'out'; o.tm = P.RESPAWN; o.tail = []; o.hang = 0; o.lost++; o.by = f.id; o.hid = false; o.kx = o.kz = 0; o.held = false;
-  w.ev.push({ k: 'steal', id: o.id, by: f.id, n, x: o.x, z: o.z });
+  const k = lastK(w), pts = w.kind === 'nest' ? 0 : n * k; f.score += pts; // (꼬리 사냥: 뺏은 만큼 바로 점수)
+  f.tail = f.tail.concat(got).slice(0, cap(w)); f.steals += n; f.best = Math.max(f.best, f.tail.length);
+  f.st = 'run'; f.cd = P.CD; f.v = 4; f.hang = 0;
+  o.st = 'out'; o.tm = o.dummy ? 1.2 : P.RESPAWN; o.tail = []; o.hang = 0; o.lost++; o.by = f.id; o.hid = false; o.kx = o.kz = 0;
+  w.ev.push({ k: 'steal', id: o.id, by: f.id, n, pts, x2: k > 1, x: o.x, z: o.z });
 }
 function nest(w, f, h, fz) {
+  if (w.kind !== 'nest') { f.hang = 0; return; }
   const q = w.map.nest, inN = Math.hypot(f.x - q.x, f.z - q.z) < q.r;
-  if (!inN || !f.tail.length || fz || (f.st !== 'run' && f.st !== 'aim')) { f.hang = 0; return; }
+  if (!inN || !f.tail.length || fz || f.st !== 'run') { f.hang = 0; return; }
   f.hang += h; if (f.hang < P.HANG) return;
   const n = f.tail.length, k = lastK(w), pts = pay(n) * k;
   w.ev.push({ k: 'hang', id: f.id, n, pts, x2: k > 1, tail: f.tail.slice() });
@@ -206,10 +207,10 @@ function apart(a, b) { // 봇끼리는 겹치지 않게
   const dx = a.x - b.x, dz = a.z - b.z, d = Math.hypot(dx, dz) || 1e-6; if (d >= 2 * P.R) return;
   const k = (2 * P.R - d) / 2 / d; a.x += dx * k; a.z += dz * k; b.x -= dx * k; b.z -= dz * k;
 }
-// ---------- 순위: 점수 → 뺏은 꼬리 수. 둘 다 같으면 같은 등수 ----------
+// ---------- 순위: 점수 → 덜 뺏긴 쪽. 둘 다 같으면 같은 등수 ----------
 function table(w) {
-  const rows = w.list.map((f) => ({ id: f.id, score: f.score, steals: f.steals, best: f.best, lost: f.lost, blocks: f.blocks })).sort((a, b) => b.score - a.score || b.steals - a.steals);
-  rows.forEach((r, i) => { const q = rows[i - 1]; r.rank = q && q.score === r.score && q.steals === r.steals ? q.rank : i + 1; });
+  const rows = w.list.map((f) => ({ id: f.id, score: f.score, steals: f.steals, best: f.best, lost: f.lost, blocks: f.blocks })).sort((a, b) => b.score - a.score || a.lost - b.lost);
+  rows.forEach((r, i) => { const q = rows[i - 1]; r.rank = q && q.score === r.score && q.lost === r.lost ? q.rank : i + 1; });
   return rows;
 }
 function lead(w) { // 1등이 바뀌면 알림
@@ -218,22 +219,22 @@ function lead(w) { // 1등이 바뀌면 알림
 }
 function finish(w) {
   w.t = w.dur; w.mode = 'over'; w.rows = table(w);
-  for (const f of w.list) { f.held = false; f.ix = f.iz = 0; if (f.st === 'aim' || f.st === 'fly') f.st = 'run'; }
+  for (const f of w.list) { f.ix = f.iz = 0; if (f.st === 'fly') f.st = 'run'; }
   w.ev.push({ k: 'over', win: w.rows.filter((r) => r.rank === 1).map((r) => r.id) });
 }
 
 // ---------- 봇 ----------
 // react초마다 한 번씩만 판단해서 사람처럼 늦게 반응하고, 울타리 뒤 · 덤불 속은 못 봐요 (꼬리가 삐져나왔거나 많이 모은 사람은 보임).
-// react: 판단 간격 · err: 조준 오차(rad) · lead: 움직이는 상대를 앞질러 겨누는 정도 · shoot: 기회가 왔을 때 한 번 판단에 노리기 시작할 확률 · run: 뛰는 속도(배)
-// greed: 꼬리를 이만큼(최소~최대) 모으면 둥지로 · watch: 뒤에서 노리는 상대를 알아채는 정도 · lurk: 덤불에 숨어 기다리기로 마음먹는 확률
+// react: 판단 간격 · err: 조준 오차(rad) · lead: 움직이는 상대를 앞질러 겨누는 정도 · shoot: 기회가 왔을 때 한 번 판단에 덮치기로 마음먹을 확률 · run: 뛰는 속도(배)
+// greed: (둥지전) 꼬리를 이만큼(최소~최대) 모으면 둥지로 · watch: 뒤에서 노리는 상대를 알아채는 정도 · lurk: 덤불에 숨어 기다리기로 마음먹는 확률
 const BOT_LEVELS = {
-  easy: { react: 0.55, err: 0.75, lead: 0.1, shoot: 0.07, greed: [1, 3], watch: 0.2, lurk: 0.03, run: 0.8 },
-  normal: { react: 0.36, err: 0.5, lead: 0.35, shoot: 0.13, greed: [2, 4], watch: 0.55, lurk: 0.06, run: 0.9 },
-  hard: { react: 0.22, err: 0.22, lead: 0.8, shoot: 0.3, greed: [2, 5], watch: 0.8, lurk: 0.05, run: 1 },
+  easy: { react: 0.55, err: 0.75, lead: 0.1, shoot: 0.42, greed: [1, 3], watch: 0.2, lurk: 0.03, run: 0.8 },
+  normal: { react: 0.36, err: 0.5, lead: 0.35, shoot: 0.6, greed: [2, 4], watch: 0.55, lurk: 0.06, run: 0.9 },
+  hard: { react: 0.22, err: 0.22, lead: 0.8, shoot: 0.85, greed: [2, 5], watch: 0.8, lurk: 0.05, run: 1 },
 };
 function newBot(level) {
   const L = BOT_LEVELS[level] || BOT_LEVELS.normal;
-  return { L, level: BOT_LEVELS[level] ? level : 'normal', t: Math.random() * 0.3, tgt: null, want: 0, greed: L.greed[0] + Math.floor(Math.random() * (L.greed[1] - L.greed[0] + 1)), lurk: null, lurkT: 0, wx: 0, wz: 0, wt: 0, mem: null, path: null, pt: 0, gx: 0, gz: 0 };
+  return { L, level: BOT_LEVELS[level] ? level : 'normal', t: Math.random() * 0.3, tgt: null, ready: null, greed: L.greed[0] + Math.floor(Math.random() * (L.greed[1] - L.greed[0] + 1)), lurk: null, lurkT: 0, wx: 0, wz: 0, wt: 0, mem: null, path: null, pt: 0, gx: 0, gz: 0 };
 }
 function setBotLevel(f, level) { if (f && f.bot) f.bot = newBot(level); }
 function sees(w, f, o) {
@@ -246,44 +247,36 @@ function sees(w, f, o) {
 }
 function botThink(w, f, h) {
   const b = f.bot, L = b.L; b.t -= h; b.pt -= h;
-  if (f.st === 'aim' && f.ch >= b.want && b.t < L.react * 0.5) { // 노릴 만큼 노렸으면 덮침
-    f.dist = R.reach(f.ch); f.st = 'fly'; f.safe = 0; f.flyAt = w.now; w.ev.push({ k: 'pounce', id: f.id }); return;
-  }
   if (f.st === 'run' && b.path && !b.face) follow(w, f); // 모퉁이를 돌 때는 판단 사이에도 방향을 고침
   if (b.t > 0 || f.st === 'fly' || f.st === 'down') return;
   b.t = L.react * (0.8 + Math.random() * 0.4); b.face = false;
   const m = w.map, left = w.mode === 'play' ? w.dur - w.t : 999, seen = new Map();
-  for (const o of w.list) if (o !== f && o.st !== 'out') seen.set(o, sees(w, f, o));
-  if (f.st === 'aim') { // 노리는 중: 목표 쪽으로 방향만 맞춤
-    const o = get(w, b.tgt); if (!o || o.st === 'out' || o.safe > 0) { f.st = 'run'; return; }
-    const a = botAim(f, o, L); face(f, a.x, a.z, 1); return;
-  }
+  for (const o of w.list) if (o !== f && !o.dummy && o.st !== 'out') seen.set(o, sees(w, f, o));
   // 뒤 · 옆에서 나를 보고 다가오는 상대
   let thr = null, td = 7;
   for (const [o, s] of seen) {
     if (!s || o.st === 'down') continue;
     const dx = f.x - o.x, dz = f.z - o.z, d = Math.hypot(dx, dz) || 1e-6, see = (dx * Math.sin(o.yaw) + dz * Math.cos(o.yaw)) / d;
     const back = -(dx * Math.sin(f.yaw) + dz * Math.cos(f.yaw)) / d; // 1이면 내 앞, -1이면 내 뒤
-    if (see > 0.6 && back < 0.5 && d < (o.st === 'aim' ? td : td * 0.6)) { td = d; thr = o; }
+    if (see > 0.6 && back < 0.5 && d < Math.min(td, 6.5)) { td = d; thr = o; }
   }
   // 노릴 상대: 가깝고, 꼬리가 길고, 넘어져 있을수록 좋음
   let best = null, bs = 0, ba = null;
   for (const [o, s] of seen) {
     if (!s || o.safe > 0.4) continue;
-    const a = botAim(f, o, L), v = (1 + o.tail.length * 0.35) * (o.st === 'down' ? 1.6 : 1) * (a.clear ? 1 : 0.55) * (o.id === b.tgt ? 1.25 : 1) * (0.85 + Math.random() * 0.3) / (a.d + 3);
+    const a = botAim(f, o, L), v = (1 + o.tail.length * (w.kind === 'nest' ? 0.35 : 0.6)) * (o.st === 'down' ? 1.6 : 1) * (a.clear ? 1 : 0.55) * (o.id === b.tgt ? 1.25 : 1) * (0.85 + Math.random() * 0.3) / (a.d + 3);
     if (v > bs) { bs = v; best = o; ba = a; }
   }
-  // ① 기회: 닿는 거리에 꼬리가 있고 몸이나 벽에 가로막히지 않으면 노리기
-  if (best && ba.clear && ba.d < P.D_MAX - 0.5 && f.cd <= 0 && clear(m, f.x, f.z, ba.x, ba.z, 0.3, true)) {
-    const off = Math.abs(wrap(Math.atan2(ba.x - f.x, ba.z - f.z) - f.yaw));
-    if (off < 0.6 && Math.random() < (best.st === 'down' ? 0.9 : ba.d < 4.5 ? L.shoot * 1.6 : L.shoot)) {
-      b.tgt = best.id; b.lurk = null; b.want = clamp((ba.d + 0.7 - P.D_MIN) / (P.D_MAX - P.D_MIN), 0.05, 1) * P.AIM_T;
-      face(f, ba.x, ba.z, 1); f.st = 'aim'; f.ch = 0; w.ev.push({ k: 'aim', id: f.id }); b.t = Math.min(b.t, 0.15); return;
-    }
+  // ① 기회: 닿는 거리에 꼬리가 있고 몸이나 벽에 가로막히지 않으면, 한 박자 뒤에 덮침 (대기실에서는 사람 연습을 방해하지 않게 안 덮침)
+  const ready = b.ready; b.ready = null;
+  if (best && w.mode === 'play' && ba.clear && ba.d < P.DASH - 0.2 && f.cd <= 0 && clear(m, f.x, f.z, ba.x, ba.z, 0.3, true)) {
+    const a = Math.atan2(ba.x - f.x, ba.z - f.z), off = Math.abs(wrap(a - f.yaw));
+    if (ready === best.id && off < 0.7) { f.yaw = a; f.dist = P.DASH; f.st = 'fly'; f.safe = 0; f.flyAt = w.now; w.ev.push({ k: 'pounce', id: f.id }); return; }
+    if (off < 0.9 && Math.random() < (best.st === 'down' ? 0.9 : ba.d < 4 ? L.shoot * 1.6 : L.shoot)) { b.ready = b.tgt = best.id; b.lurk = null; face(f, ba.x, ba.z, 1); b.t = Math.min(b.t, L.react * 0.7); return; }
   }
   // ② 둥지: 충분히 모았거나 시간이 얼마 안 남았으면
   const home = Math.hypot(f.x, f.z);
-  if (f.tail.length && (f.tail.length >= b.greed || left < 8 + home / P.V * 1.4 || (home < 6 && f.tail.length > 1))) {
+  if (w.kind === 'nest' && f.tail.length && (f.tail.length >= b.greed || left < 8 + home / P.V * 1.4 || (home < 6 && f.tail.length > 1))) {
     b.lurk = null;
     if (home > 1.4) return go(w, f, 0, 0, 1);
     if (thr) return face(f, thr.x, thr.z, 0.2); // 거는 동안 노리는 상대를 마주 봄
@@ -356,7 +349,7 @@ function botAim(f, o, L) {
   let bj = 1, bd = 1e9; const n = nodeCount(o);
   for (let j = 1; j < n; j++) { const d = Math.hypot(o.tx[j] - f.x, o.tz[j] - f.z); if (d < bd) { bd = d; bj = j; } }
   const H0 = o.hist[Math.max(0, o.hist.length - 10)], H1 = o.hist[o.hist.length - 1], q = H0 && H1 && H1.t > H0.t ? 1000 / (H1.t - H0.t) : 0, vx = q ? (H1.x - H0.x) * q : 0, vz = q ? (H1.z - H0.z) * q : 0;
-  const wait = f.st === 'aim' ? Math.max(0, f.bot.want - f.ch) : clamp((bd - P.D_MIN) / (P.D_MAX - P.D_MIN), 0, 1) * P.AIM_T, T = (wait + bd / P.FLY_V) * L.lead;
+  const T = bd / P.FLY_V * L.lead;
   const x = o.tx[bj] + vx * T, z = o.tz[bj] + vz * T, dx = x - f.x, dz = z - f.z, d = Math.hypot(dx, dz) || 1e-6;
   const e = (Math.random() + Math.random() - 1) * L.err; // 조준이 조금씩 빗나감
   const ox = o.x + vx * T - f.x, oz = o.z + vz * T - f.z, ahead = (ox * dx + oz * dz) / d, side = Math.abs(ox * dz - oz * dx) / d;
@@ -366,4 +359,4 @@ function botAim(f, o, L) {
   return { x: f.x + dx + dz * e, z: f.z + dz - dx * e, d, clear: front <= P.FRONT || !(ahead > 0 && ahead < d + 0.3 && side < P.BODY) || o.st === 'down', gx, gz };
 }
 
-module.exports = { R, P, H, pay, sizeOf, createWorld, add, remove, get, startMatch, toLobby, move, aim, dash, land, step, worth, lastK, nodeCount, table, BOT_LEVELS, setBotLevel };
+module.exports = { R, P, H, pay, sizeOf, createWorld, add, remove, get, addDummies, startMatch, toLobby, move, dash, land, step, lastK, nodeCount, table, BOT_LEVELS, setBotLevel };

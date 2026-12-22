@@ -1,11 +1,11 @@
 // 소리: 파일 없이 웹 오디오로 만듦. 브라우저 규칙 때문에 화면을 한 번 눌러야 켜짐 (폰 · 큰 화면이 같이 씀)
 export const sfx = (() => {
-  let ac = null, master = null, noiseBuf = null, K = 1, pan = 0; // K · pan: 지금 내는 소리의 크기(0~1) · 왼오른쪽(-1~1)
+  let ac = null, master = null, noiseBuf = null, K = 1, pan = 0, muted = false; // K · pan: 지금 내는 소리의 크기(0~1) · 왼오른쪽(-1~1)
   function out(g) { if (pan && ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = pan; g.connect(p); p.connect(master); } else g.connect(master); }
   function on() {
     if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-    ac = new AC(); master = ac.createGain(); master.gain.value = 0.55; master.connect(ac.destination);
+    ac = new AC(); master = ac.createGain(); master.gain.value = muted ? 0 : 0.55; master.connect(ac.destination);
     noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
     const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   }
@@ -23,7 +23,7 @@ export const sfx = (() => {
   }
   const play = (fn) => (...a) => { if (ac && ac.state === 'running') fn(...a); };
   return {
-    on,
+    on, muted: () => muted, mute(v) { muted = v; if (master) master.gain.value = v ? 0 : 0.55; },
     // 멀리서 난 소리: sfx.from(크기, 왼오른쪽).steal(2)
     from(k, p) { K = k; pan = p || 0; const me = this; return new Proxy(me, { get: (o, n) => (...a) => { try { o[n](...a); } finally { K = 1; pan = 0; } } }); },
     pounce: play(() => { noise(0.2, 0.16, 'bandpass', 1700); tone(300, 0.18, 'triangle', 0.1, 0, 760); }),
@@ -34,7 +34,8 @@ export const sfx = (() => {
     beep: play((hi) => tone(hi ? 1040 : 660, hi ? 0.5 : 0.14, 'square', 0.1)),
     lead: play(() => { tone(784, 0.12, 'square', 0.07); tone(1047, 0.2, 'square', 0.07, 0.1); }),
     last: play(() => { for (let i = 0; i < 3; i++) { tone(880, 0.16, 'square', 0.13, i * 0.22); tone(660, 0.16, 'square', 0.1, i * 0.22); } }),
-    aim: play(() => { tone(180, 0.22, 'triangle', 0.12, 0, 330); }),
+    lock: play(() => { tone(1180, 0.05, 'square', 0.05); }), // 조준점이 노래지는 순간
+    ok: play(() => { tone(660, 0.1, 'triangle', 0.2); tone(990, 0.18, 'triangle', 0.2, 0.09); }), // 연습 한 단계 끝
     danger: play(() => { tone(74, 0.13, 'sine', 0.5, 0, 52); tone(74, 0.13, 'sine', 0.38, 0.16, 50); }),
     step: play(() => noise(0.045, 0.11, 'lowpass', 620)),
     guard: play(() => { tone(620, 0.1, 'square', 0.12, 0, 900); tone(170, 0.2, 'triangle', 0.35, 0, 70); noise(0.09, 0.3, 'lowpass', 1200); }),

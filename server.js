@@ -1,7 +1,8 @@
-// TAIL PARTY 서버: 등 뒤로 덮쳐 꼬리를 뺏고, 가운데 둥지에 걸어 점수를 내는 게임. 컴퓨터는 큰 화면(서버 · 판정), 폰은 조작기.
+// TAIL PARTY 서버: 등 뒤로 덮쳐 꼬리를 뺏고, 가운데 둥지에 걸어 점수를 내는 게임. 폰마다 1인칭 3D 화면으로 뛰고, 컴퓨터는 서버 겸 중계 화면.
 // - 메인 화면(이 컴퓨터): http://localhost:PORT/host
 // - 폰: http://<컴퓨터 주소>:PORT/
-// - 판정은 전부 서버가 함. 폰은 스틱 방향과 버튼(누름 · 뗌)만 보냄. 규칙 · 숫자는 sim.js에 모여 있어요.
+// - 내 움직임은 내 폰이 계산해서 자리를 알려 주고(그래야 조작이 바로 먹음), 꼬리를 잡았는지는 서버가 정함.
+// - 숫자 · 맵은 public/rules.js, 판정 · 봇은 sim.js에 모여 있어요.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -18,6 +19,7 @@ const MAX_PLAYERS = 8;
 const TICK_MS = 1000 / 60;
 const OVER_MS = 20000;      // 결과 화면. 그 뒤 대기실로
 const GONE_MS = 30000;      // 끊긴 폰을 이만큼 기다렸다가 뺌
+const NET_STEPS = [[4, 33], [Infinity, 50]]; // 폰 수별로 자리를 주고받는 간격(ms). 와이파이는 보내는 '횟수'가 많으면 막혀서, 폰이 많으면 덜 자주
 const LEVELS = ['easy', 'normal', 'hard'], TIMES = [120, 180, 300];
 
 const COLORS = ['#2f8bff', '#ff3d5a', '#37c95a', '#ffc21a', '#a45cff', '#ff8a1a', '#1fcfc4', '#ff6cc4'];
@@ -53,7 +55,7 @@ function isLocal(addr) {
 }
 
 // ---------- 사람 · 봇 ----------
-// 사람도 봇도 참가자 목록에 똑같이 들어가요 (봇은 연결만 없음). 참가자 id = 판 위의 여우 id.
+// 사람도 봇도 참가자 목록에 똑같이 들어가요 (봇은 연결만 없음). 참가자 id = 판 위의 참가자 id.
 const players = new Map(); // key(폰이 만든 비밀 값) → { key, id, name, color, ws, up, acct, bot, lostAt }
 const world = S.createWorld();
 const settings = { bots: 0, level: 'normal', time: 180 };
@@ -69,7 +71,7 @@ const humans = () => { let n = 0; for (const p of players.values()) if (!p.bot) 
 function freeColor() { const used = new Set([...players.values()].map((p) => p.color)); return COLORS.find((c) => !used.has(c)) || COLORS[nextId % COLORS.length]; }
 function send(ws, m) { if (ws && ws.readyState === 1) ws.send(typeof m === 'string' ? m : JSON.stringify(m)); }
 
-function remove(p) { players.delete(p.key); gone.set(p.id, p.color); S.removeFox(world, p.id); }
+function remove(p) { players.delete(p.key); gone.set(p.id, p.color); S.remove(world, p.id); }
 // 봇 수 맞추기. 대기실에서는 고른 수대로, 경기 중에는 사람이 들어와 자리가 모자랄 때 빼기만 함
 function syncBots() {
   const bots = [...players.values()].filter((p) => p.bot), lobby = world.mode === 'lobby';
@@ -79,7 +81,7 @@ function syncBots() {
     const id = nextId++; botSeq++;
     const b = { key: 'bot:' + id, id, name: '봇 ' + botSeq, color: freeColor(), ws: null, up: true, acct: null, bot: true, lostAt: 0 };
     players.set(b.key, b); bots.push(b);
-    S.addFox(world, id, { bot: settings.level });
+    S.add(world, id, { bot: settings.level });
   }
   if (!bots.length) botSeq = 0;
 }
@@ -94,12 +96,11 @@ function dropPlayer(p) {
 let lastReal = Date.now(), acc = 0;
 function tick() {
   const now = Date.now();
-  acc += Math.min(0.1, (now - lastReal) / 1000); lastReal = now;
-  while (acc >= S.P.H) { acc -= S.P.H; S.step(world); }
+  acc += Math.min(0.25, (now - lastReal) / 1000); lastReal = now;
+  while (acc >= S.H) { acc -= S.H; S.step(world); }
   if (world.ev.length) { const l = world.ev; world.ev = []; events(l); }
   if (world.mode === 'over' && now >= overAt) backToLobby();
-  hostFrame();
-  for (const p of players.values()) if (p.ws) phoneState(p);
+  frames(now);
 }
 setInterval(tick, TICK_MS);
 
@@ -108,75 +109,57 @@ function backToLobby() { prune(); S.toLobby(world); syncBots(); gone.clear(); pu
 function startMatch() {
   if (world.mode !== 'lobby' && world.mode !== 'over') return;
   if (world.mode === 'over') { prune(); S.toLobby(world); syncBots(); } // 결과 화면에서 '한 판 더'
-  if (world.foxes.length < 2) return pushAll();
+  if (world.list.length < 2) return pushAll();
   lastResult = null; gone.clear();
   S.startMatch(world, settings.time);
-  console.log(`  경기 시작: ${world.foxes.length}명, ${settings.time / 60}분`);
+  console.log(`  경기 시작: ${world.list.length}명, ${settings.time / 60}분`);
   pushAll();
 }
 function finishMatch() {
-  const rows = world.rows.map((r) => { const p = byId(r.id); return { id: r.id, name: p ? p.name : '?', color: p ? p.color : '#888888', bot: !!(p && p.bot), score: r.score, steals: r.steals, best: r.best, lost: r.lost, rank: r.rank }; });
+  const rows = world.rows.map((r) => { const p = byId(r.id); return { id: r.id, name: p ? p.name : '?', color: p ? p.color : '#888888', bot: !!(p && p.bot), score: r.score, steals: r.steals, best: r.best, lost: r.lost, blocks: r.blocks, rank: r.rank }; });
   const top = rows.filter((r) => r.rank === 1);
   lastResult = { winner: top.map((r) => r.name).join(' · '), color: top[0] ? top[0].color : '#ffffff', rows };
   overAt = Date.now() + OVER_MS;
   console.log(`  경기 끝: ${lastResult.winner} 우승 (${top[0] ? top[0].score : 0}점)`);
 }
-// 판에서 일어난 일을 큰 화면(연출 · 소리)과 해당 폰(번쩍임)에 알림
+// 판에서 일어난 일을 모든 화면에 알림 (소리 · 연출은 화면마다 알아서). 태어난 자리는 그 폰에만
 function events(list) {
+  const all = [];
   for (const e of list) {
-    const p = e.id !== undefined ? byId(e.id) : null, w = p && p.ws;
-    if (e.k === 'steal') {
-      const q = byId(e.by);
-      if (w) send(w, { t: 'fx', k: 'lost', by: q ? q.name : '?', color: q ? q.color : '#fff', sec: S.P.RESPAWN });
-      if (q && q.ws) send(q.ws, { t: 'fx', k: 'got', n: e.n, who: p ? p.name : '?' });
-    } else if (e.k === 'hang') { if (w) send(w, { t: 'fx', k: 'hang', pts: e.pts, x2: e.x2 }); }
-    else if (e.k === 'miss' || e.k === 'block' || e.k === 'clash') { if (w) send(w, { t: 'fx', k: e.k, sec: S.P.DOWN }); }
-    else if (e.k === 'last') { for (const o of players.values()) if (o.ws) send(o.ws, { t: 'fx', k: 'last' }); }
-    else if (e.k === 'over') { finishMatch(); pushAll(); }
-    else if (e.k === 'go') pushAll();
+    if (e.k === 'spawn') { const p = byId(e.id); if (p && p.ws) send(p.ws, { t: 'spawn', s: e.s, x: r2(e.x), z: r2(e.z), y: r2(e.yaw) }); continue; }
+    if (e.x !== undefined) { e.x = r2(e.x); e.z = r2(e.z); }
+    all.push(e);
+    if (e.k === 'over') { finishMatch(); pushAll(); } else if (e.k === 'go' || e.k === 'count') pushAll();
   }
-  if (hosts.size) { const s = JSON.stringify({ t: 'ev', e: list }); for (const ws of hosts) send(ws, s); }
+  if (all.length) everyone(JSON.stringify({ t: 'ev', e: all }));
 }
+function everyone(s) { for (const ws of hosts) send(ws, s); for (const p of players.values()) if (p.ws) send(p.ws, s); }
 
 // ---------- 화면에 보낼 것 ----------
 const r2 = (v) => Math.round(v * 100) / 100, ST = { run: 0, aim: 1, fly: 2, down: 3, out: 4 };
-// 여우 하나: [id, x, z, 방향, 상태, 비트(1 숨음 · 2 무적), 노린 거리(m), 둥지에 건 정도(0~1), 점수, 뺏은 꼬리 주인 id들, 꼬리 마디 자리 x, z, x, z …]
-function foxOut(f) {
-  const nodes = []; for (let j = 0; j < S.nodeCount(f); j++) nodes.push(r2(f.tx[j]), r2(f.tz[j]));
-  return [f.id, r2(f.x), r2(f.z), r2(f.yaw), ST[f.st], (f.hid ? 1 : 0) | (f.safe > 0 ? 2 : 0), f.st === 'aim' ? r2(S.reach(f)) : 0, r2(f.hang / S.P.HANG), f.score, f.tail, nodes];
-}
-function hostFrame() { // 매 틱 (큰 화면은 같은 컴퓨터라 부담 없음)
-  if (!hosts.size) return;
-  const s = JSON.stringify({ t: 'f', m: world.mode, T: r2(world.t), left: r2(Math.max(0, world.dur - world.t)), k: S.lastK(world), ms: world.map.s, f: world.foxes.map(foxOut) });
+// 한 명: [id, x, z, 방향, 상태, 비트(1 숨음 · 2 무적), 둥지에 건 정도(0~1), 점수, 뺏은 꼬리 주인 id들]. 꼬리 줄 모양은 화면마다 자리를 따라 스스로 계산
+const out = (f) => [f.id, r2(f.x), r2(f.z), r2(f.yaw), ST[f.st], (f.hid ? 1 : 0) | (f.safe > 0 ? 2 : 0), r2(f.hang / S.P.HANG), f.score, f.tail];
+let frameAt = 0;
+const netStep = () => { let n = 0; for (const p of players.values()) if (p.ws) n++; return NET_STEPS.find(([k]) => n <= k)[1]; };
+function frames(now) { // 큰 화면은 매 틱(같은 컴퓨터라 부담 없음), 폰은 netStep마다
+  const net = netStep(), due = now - frameAt >= net - 4; if (!hosts.size && !due) return;
+  const s = JSON.stringify({ t: 'f', T: Math.round(world.now), m: world.mode, c: r2(world.t), left: r2(Math.max(0, world.dur - world.t)), k: S.lastK(world), net, f: world.list.map(out) });
   for (const ws of hosts) send(ws, s);
+  if (due) { frameAt = now; for (const p of players.values()) if (p.ws && p.ws.bufferedAmount < 20000) send(p.ws, s); } // (밀린 폰에는 건너뜀: 쌓이면 점점 더 늦어짐)
 }
-function hostState() {
-  return { t: 'state', mode: world.mode, bots: settings.bots, level: settings.level, time: settings.time, max: MAX_PLAYERS, url: joinUrl(), last: lastResult, map: world.map,
-    gone: [...gone], players: [...players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up })) };
-}
+function common() { return { t: 'state', mode: world.mode, map: world.map, last: lastResult, gone: [...gone], players: [...players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up })) }; }
+function hostState() { return Object.assign(common(), { bots: settings.bots, level: settings.level, time: settings.time, max: MAX_PLAYERS, url: joinUrl() }); }
 let pushTimer = null;
 function pushAll() { // 참가자 · 단계가 바뀌었을 때 (모아서)
   if (pushTimer) return;
-  pushTimer = setTimeout(() => { pushTimer = null; const s = JSON.stringify(hostState()); for (const ws of hosts) send(ws, s); }, 30);
+  pushTimer = setTimeout(() => { pushTimer = null; const s = JSON.stringify(hostState()), q = JSON.stringify(common()); for (const ws of hosts) send(ws, s); for (const p of players.values()) if (p.ws) send(p.ws, q); }, 30);
 }
-// 폰: 바뀐 게 있을 때만 보냄 (남은 시간은 1초에 한 번)
-let rankT = 0, ranks = [];
-function phoneState(p) {
-  const f = S.getFox(world, p.id); if (!f) return;
-  if (rankT !== world.t) { rankT = world.t; ranks = S.table(world); }
-  const me = ranks.find((r) => r.id === p.id), win = world.mode === 'over' && lastResult ? lastResult : null;
-  const s = JSON.stringify({ t: 'me', mode: world.mode, st: f.st, hid: f.hid, safe: f.safe > 0, n: f.tail.length, w: S.worth(world, f), sc: f.score, rk: me ? me.rank : 0, tot: world.foxes.length,
-    left: world.mode === 'play' ? Math.ceil(world.dur - world.t) : world.mode === 'count' ? Math.ceil(-world.t) : 0, x2: S.lastK(world) > 1, hang: f.hang > 0, steals: f.steals, best: f.best,
-    winner: win ? win.winner : null, won: !!(win && me && me.rank === 1) });
-  if (s !== p.lastSent) { p.lastSent = s; send(p.ws, s); }
-}
-
 // ---------- 메시지 ----------
 function onHost(ws, m) {
   if (m.t === 'start') return startMatch();
   if (m.t === 'stop') { if (world.mode !== 'lobby') { if (world.mode !== 'over') lastResult = null; backToLobby(); } return; }
   if (m.t === 'bots') { if (Number.isInteger(m.n) && m.n >= 0 && m.n < MAX_PLAYERS) { settings.bots = m.n; syncBots(); pushAll(); } return; }
-  if (m.t === 'level') { if (LEVELS.includes(m.v)) { settings.level = m.v; for (const p of players.values()) if (p.bot) S.setBotLevel(S.getFox(world, p.id), m.v); pushAll(); } return; }
+  if (m.t === 'level') { if (LEVELS.includes(m.v)) { settings.level = m.v; for (const p of players.values()) if (p.bot) S.setBotLevel(S.get(world, p.id), m.v); pushAll(); } return; }
   if (m.t === 'time') { if (TIMES.includes(m.v)) { settings.time = m.v; pushAll(); } return; }
   if (m.t === 'kick') { const p = byId(m.id); if (p && !p.bot && !p.up) dropPlayer(p); }
 }
@@ -198,28 +181,31 @@ function onPhone(ws, m) {
       p = { key: m.key, id: nextId++, name, color: '', ws: null, up: false, acct: ws.acct || null, bot: false, lostAt: 0 };
       players.set(m.key, p); syncBots();   // 자리가 모자라면 봇이 빠짐
       p.color = freeColor();
-      const f = S.addFox(world, p.id);     // 경기 중이어도 바로 끼어듦 (0점부터)
+      const f = S.add(world, p.id);     // 경기 중이어도 바로 끼어듦 (0점부터)
       f.safe = S.P.SAFE;
       console.log(`  + ${name}`);
     } else p.name = name;
     attach(ws, p); return;
   }
   const p = ws.player; if (!p) return;
-  const f = S.getFox(world, p.id);
-  if (m.t === 'in') { if (f) { const x = Number(m.x), z = Number(m.z); f.ix = isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0; f.iz = isFinite(z) ? Math.max(-1, Math.min(1, z)) : 0; } return; }
-  if (m.t === 'btn') { // 버튼 누름 · 뗌 (뗄 때는 그 순간의 스틱 방향을 같이 받음)
-    if (!f) return;
-    if (m.x !== undefined) { const x = Number(m.x), z = Number(m.z); if (isFinite(x) && isFinite(z)) { f.ix = Math.max(-1, Math.min(1, x)); f.iz = Math.max(-1, Math.min(1, z)); } }
-    if (m.on) S.press(world, f); else S.release(world, f);
+  const f = S.get(world, p.id);
+  if (!f) return;
+  if (m.t === 'p') { // 자리: [태어난 번호, x, z, 방향, 화면에 보이던 상대들의 시각]
+    const a = m.a; if (Array.isArray(a) && a.length === 5 && a.every(Number.isFinite)) S.move(world, f, a[0], a[1], a[2], a[3], a[4]);
     return;
   }
+  if (m.t === 'aim') return S.aim(world, f, !!m.on);
+  if (m.t === 'dash') { if (m.s === f.seq && Number.isFinite(m.y)) S.dash(world, f, m.y, Number(m.v) || 0); return; }
+  if (m.t === 'land') { if (m.s === f.seq) S.land(world, f, m.k); return; }
   if (m.t === 'leave') { console.log(`  - ${p.name}`); dropPlayer(p); }
 }
 function attach(ws, p) {
   if (p.ws && p.ws !== ws) { p.ws.player = null; try { p.ws.close(); } catch { /* 무시 */ } }
-  p.ws = ws; p.up = true; p.lastSent = ''; ws.player = p;
+  p.ws = ws; p.up = true; ws.player = p;
   if (ws.acct) p.acct = ws.acct;
-  send(ws, { t: 'you', id: p.id, name: p.name, color: p.color, aim: S.P.AIM_T, cd: S.P.CD });
+  send(ws, { t: 'you', id: p.id, name: p.name, color: p.color });
+  send(ws, common()); // (맵을 먼저 알아야 태어난 자리를 그릴 수 있음)
+  const f = S.get(world, p.id); if (f) send(ws, { t: 'spawn', s: f.seq, x: r2(f.x), z: r2(f.z), y: r2(f.yaw) });
   pushAll();
 }
 
@@ -277,7 +263,7 @@ wss.on('connection', (ws, req) => {
     const p = ws.player;
     if (!p || p.ws !== ws) return;
     p.ws = null; p.up = false; p.lostAt = Date.now();
-    const f = S.getFox(world, p.id); if (f) { f.ix = f.iz = 0; f.held = false; if (f.st === 'aim') f.st = 'run'; } // (여우는 그 자리에 서 있음)
+    const f = S.get(world, p.id); if (f) { if (f.st === 'aim') f.st = 'run'; } // (캐릭터는 그 자리에 서 있음)
     setTimeout(() => { // 대기실에서 계속 끊겨 있으면 뺌 (경기 중이면 경기가 끝날 때)
       if (p.up || players.get(p.key) !== p || world.mode !== 'lobby') return;
       console.log(`  - ${p.name} (연결 끊김)`); dropPlayer(p);

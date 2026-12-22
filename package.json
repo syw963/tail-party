@@ -1,7 +1,7 @@
 {
   "name": "tail-party",
   "version": "0.1.0",
-  "description": "등 뒤로 덮쳐 꼬리를 뺏고 둥지에 걸어 점수를 내는 파티 게임 (컴퓨터 큰 화면 + 폰 조작기, 최대 8명)",
+  "description": "등 뒤로 덮쳐 꼬리를 뺏고 둥지에 걸어 점수를 내는 파티 게임 (폰마다 1인칭 화면, 컴퓨터는 서버 겸 중계 화면, 최대 8명)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

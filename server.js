@@ -211,9 +211,16 @@ function onPhone(ws, m) {
   if (!f) return;
   // 자리(p, 빠른 길): a = [태어난 번호, x, z, 방향, 잰 시각], 덮치는 중이면 d = 덮치기 시작 [시각, x, z, 방향], v = 상대마다 늦춰 그린 폭 [id, ms, …]. 자세한 것은 sim.js의 '폰이 알려 준 것'
   if (m.t === 'p') { if (nums(m.a, 5)) S.move(world, f, m.a[0], m.a[1], m.a[2], m.a[3], m.a[4], nums(m.d, 4) ? m.d : null, seen(m.v), clock()); return; }
+  if ((m.t === 'dash' && !m.d && Number.isFinite(m.y)) || (m.t === 'land' && !m.a)) return oldPage(f, m);
   if (m.t === 'dash') { if (nums(m.d, 4)) S.dash(world, f, m.s, m.d, seen(m.v), clock()); return; }
   if (m.t === 'land') { if (nums(m.a, 4)) S.land(world, f, m.s, m.k, m.n, m.a, seen(m.v), clock()); return; }
   if (m.t === 'leave') { console.log(`  - ${p.name}`); dropPlayer(p); }
+}
+// 서버를 새로 켜기 전부터 열려 있던 폰 화면(새로고침하기 전까지)은 덮치기 · 착지에 자리와 시각을 안 적음 → 마지막으로 알려 준 자리로 채움. 안 그러면 그 폰만 덮치기가 아예 안 먹음
+// (그 화면이 자리에 적는 시각은 '상대들이 보이던 시각'이라 더 되감지 않음: 모두 0)
+function oldPage(f, m) {
+  const v = world.list.flatMap((o) => [o.id, 0]);
+  if (m.t === 'dash') S.dash(world, f, m.s, [f.at + 1, f.x, f.z, m.y], v, clock()); else if (f.fl) S.land(world, f, m.s, m.k, f.fl.n, [f.x, f.z, f.yaw, f.at], v, clock());
 }
 function attach(ws, p) {
   if (p.ws && p.ws !== ws) { p.ws.player = null; try { p.ws.close(); } catch { /* 무시 */ } }

@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const { exec } = require('child_process');
 const { WebSocketServer } = require('ws');
 const qrcode = require('qrcode-generator');
@@ -20,6 +21,7 @@ const TICK_MS = 1000 / 60;
 const OVER_MS = 25000;      // 결과 화면. 그 뒤 대기실로
 const GONE_MS = 30000;      // 끊긴 폰을 이만큼 기다렸다가 뺌
 const NET_STEPS = [[4, 33], [Infinity, 50]]; // 폰 수별로 자리를 주고받는 간격(ms). 와이파이는 보내는 '횟수'가 많으면 막혀서, 폰이 많으면 덜 자주
+const NET_MS = Number(process.env.NET_MS) || 0; // (시험할 때만: NET_MS=33처럼 켜면 폰 수와 상관없이 이 간격)
 const LEVELS = ['easy', 'normal', 'hard'], KINDS = S.R.KINDS; // 봇 실력 · 모드 (hunt 꼬리 사냥 · nest 둥지전)
 const TIME = { min: 60, max: 600, step: 60 };                // 한 판 시간 (초)
 const BOT_NAMES = ['번개', '도토리', '망고', '콩떡', '호떡', '감자', '치즈', '모찌', '쿠키', '두부', '라떼', '젤리', '만두', '누룽지'];
@@ -37,6 +39,11 @@ function hubWho(token, cb) {
   const req = http.get(HUB_URL + '/api/who?t=' + encodeURIComponent(token), (r) => { let b = ''; r.on('data', (c) => { b += c; }); r.on('end', () => { try { const j = JSON.parse(b); fin(typeof j.id === 'string' ? j.id : null); } catch { fin(null); } }); });
   req.on('error', () => fin(null)); req.setTimeout(3000, () => { req.destroy(); fin(null); });
 }
+
+// 빠른 길 (party-hub/link/server.js): 자리처럼 새것이 오면 옛것은 쓸모없는 것은 이 길로 → 하나가 사라져도 뒤의 것이 기다리지 않음. 허브 없이 켰으면 없음
+const LINK = (() => { try { return require(path.join(HUB_DIR, 'link', 'server.js')); } catch { return null; } })();
+// 폰에 판 모습을 보냄. 못 받고 있는 폰에는 건너뜀 (쌓이면 점점 더 늦어짐. 다음 것이 더 새것이라 괜찮음)
+function fast(ws, s) { if (LINK) LINK.fast(ws, s); else if (ws.readyState === 1 && ws.bufferedAmount < 20000) ws.send(s); }
 
 // ---------- 네트워크 주소 ----------
 const isV4 = (a) => a.family === 'IPv4' || a.family === 4;
@@ -99,15 +106,16 @@ function dropPlayer(p) {
 }
 
 // ---------- 진행 ----------
-let lastReal = Date.now(), acc = 0;
+let lastReal = performance.now(), acc = 0;
 function tick() {
-  const now = Date.now();
-  acc += Math.min(0.25, (now - lastReal) / 1000); lastReal = now;
+  const now = performance.now(), ms = now - lastReal; lastReal = now;
+  acc += Math.min(250, ms) / 1000; if (ms > 250) world.now += ms - 250; // (컴퓨터가 잠깐 멈췄다 돌아오면 판은 그만큼 쉬지만, 폰들이 맞춰 둔 시계는 어긋나지 않게)
   while (acc >= S.H) { acc -= S.H; S.step(world); }
   if (world.ev.length) { const l = world.ev; world.ev = []; events(l); }
-  if (world.mode === 'over' && now >= overAt) backToLobby();
+  if (world.mode === 'over' && Date.now() >= overAt) backToLobby();
   frames(now);
 }
+const clock = () => world.now + acc * 1000 + performance.now() - lastReal; // 서버 시각 (ms). world.now는 1/60초씩 뛰므로 그 사이까지 셈
 setInterval(tick, TICK_MS);
 
 function prune() { for (const p of [...players.values()]) if (!p.bot && !p.up && Date.now() - p.lostAt > GONE_MS) { remove(p); console.log(`  - ${p.name} (연결 끊김)`); } }
@@ -144,15 +152,16 @@ function everyone(s) { for (const ws of hosts) send(ws, s); for (const p of play
 
 // ---------- 화면에 보낼 것 ----------
 const r2 = (v) => Math.round(v * 100) / 100, ST = { run: 0, fly: 2, down: 3, out: 4 };
-// 한 명: [id, x, z, 방향, 상태, 비트(1 숨음 · 2 무적), 둥지에 건 정도(0~1), 점수, 뺏은 꼬리 주인 id들]. 꼬리 줄 모양은 화면마다 자리를 따라 스스로 계산
-const out = (f) => [f.id, r2(f.x), r2(f.z), r2(f.yaw), ST[f.st], (f.hid ? 1 : 0) | (f.safe > 0 ? 2 : 0), r2(f.hang / S.P.HANG), f.score, f.tail];
-let frameAt = 0;
-const netStep = () => { let n = 0; for (const p of players.values()) if (p.ws) n++; return NET_STEPS.find(([k]) => n <= k)[1]; };
-function frames(now) { // 큰 화면은 매 틱(같은 컴퓨터라 부담 없음), 폰은 netStep마다
-  const net = netStep(), due = now - frameAt >= net - 4; if (!hosts.size && !due) return;
-  const f = { t: 'f', T: Math.round(world.now), m: world.mode, c: r2(world.t), left: r2(Math.max(0, world.dur - world.t)), k: S.lastK(world), net, f: world.list.map(out) }, s = JSON.stringify(f);
+// 한 명: [id, x, z, 방향, 상태, 비트(1 숨음 · 2 무적), 둥지에 건 정도(0~1), 점수, 뺏은 꼬리 주인 id들, 이 자리를 잰 지 몇 ms 됐는지, 태어난 번호]. 꼬리 줄 모양은 화면마다 자리를 따라 스스로 계산
+// (잰 시각이 있어야 화면이 자리를 그 시각에 놓음 → 폰이 보내는 박자와 서버 박자가 어긋나거나 몇 개 빠져도 가다 서다 하지 않음)
+const out = (f, T) => [f.id, r2(f.x), r2(f.z), r2(f.yaw), ST[f.st], (f.hid ? 1 : 0) | (f.safe > 0 ? 2 : 0), r2(f.hang / S.P.HANG), f.score, f.tail, T - Math.round(f.at), f.seq];
+let frameAt = 0; // 다음에 보낼 시각
+const netStep = () => { let n = 0; for (const p of players.values()) if (p.ws) n++; return NET_MS || NET_STEPS.find(([k]) => n <= k)[1]; };
+function frames(now) { // 큰 화면은 매 틱(같은 컴퓨터라 부담 없음), 폰은 netStep마다 (틱에 맞추느라 조금 이르거나 늦어도 평균은 맞게)
+  const net = netStep(), due = now >= frameAt - TICK_MS / 2; if (!hosts.size && !due) return;
+  const T = Math.round(clock()), f = { t: 'f', T, m: world.mode, c: r2(world.t), left: r2(Math.max(0, world.dur - world.t)), k: S.lastK(world), net, f: world.list.map((q) => out(q, T)) }, s = JSON.stringify(f);
   if (hosts.size && world.mode !== 'lobby') { const h = JSON.stringify(Object.assign(f, { sl: world.list.map((q) => [q.steals, q.lost]) })); for (const ws of hosts) send(ws, h); } // (큰 화면 점수판: 뺏은 꼬리 · 뺏긴 횟수도)
-  if (due) { frameAt = now; for (const p of players.values()) if (p.ws && p.ws.bufferedAmount < 20000) send(p.ws, s); } // (밀린 폰에는 건너뜀: 쌓이면 점점 더 늦어짐)
+  if (due) { frameAt += net; if (frameAt < now) frameAt = now + net; for (const p of players.values()) if (p.ws) fast(p.ws, s); }
 }
 function common() { return { t: 'state', mode: world.mode, kind: world.kind, map: world.map, last: lastResult, gone: [...gone], dummies: world.mode === 'lobby' ? DUMMIES.map((d) => ({ id: d.id, name: d.name, color: d.color })) : [], players: [...players.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, bot: !!p.bot, up: !!p.up })) }; }
 function hostState() { return Object.assign(common(), { bots: settings.bots, level: settings.level, time: settings.time, x2: settings.x2, kindSet: settings.kind, max: MAX_PLAYERS, url: joinUrl() }); }
@@ -172,6 +181,7 @@ function onHost(ws, m) {
   if (m.t === 'x2') { settings.x2 = !!m.v; pushAll(); return; }
   if (m.t === 'kick') { const p = byId(m.id); if (!p) return; if (p.bot) settings.bots = Math.max(0, settings.bots - 1); console.log(`  - ${p.name} (내보냄)`); dropPlayer(p); }
 }
+const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite), seen = (v) => (Array.isArray(v) && v.length <= 32 && v.every(Number.isFinite) ? v : []);
 function onPhone(ws, m) {
   if (m.t === 'auth' && HUB_URL) return hubWho(m.hub, (id) => { ws.acct = id || null; if (ws.player) ws.player.acct = ws.acct; send(ws, { t: 'acct', ok: !!id, id: id || null }); });
   if (m.t === 'hello') {
@@ -199,16 +209,21 @@ function onPhone(ws, m) {
   const p = ws.player; if (!p) return;
   const f = S.get(world, p.id);
   if (!f) return;
-  if (m.t === 'p') { // 자리: [태어난 번호, x, z, 방향, 화면에 보이던 상대들의 시각]
-    const a = m.a; if (Array.isArray(a) && a.length === 5 && a.every(Number.isFinite)) S.move(world, f, a[0], a[1], a[2], a[3], a[4]);
-    return;
-  }
-  if (m.t === 'dash') { if (m.s === f.seq && Number.isFinite(m.y)) S.dash(world, f, m.y, Number(m.v) || 0); return; }
-  if (m.t === 'land') { if (m.s === f.seq) S.land(world, f, m.k); return; }
+  // 자리(p, 빠른 길): a = [태어난 번호, x, z, 방향, 잰 시각], 덮치는 중이면 d = 덮치기 시작 [시각, x, z, 방향], v = 상대마다 늦춰 그린 폭 [id, ms, …]. 자세한 것은 sim.js의 '폰이 알려 준 것'
+  if (m.t === 'p') { if (nums(m.a, 5)) S.move(world, f, m.a[0], m.a[1], m.a[2], m.a[3], m.a[4], nums(m.d, 4) ? m.d : null, seen(m.v), clock()); return; }
+  if ((m.t === 'dash' && !m.d && Number.isFinite(m.y)) || (m.t === 'land' && !m.a)) return oldPage(f, m);
+  if (m.t === 'dash') { if (nums(m.d, 4)) S.dash(world, f, m.s, m.d, seen(m.v), clock()); return; }
+  if (m.t === 'land') { if (nums(m.a, 4)) S.land(world, f, m.s, m.k, m.n, m.a, seen(m.v), clock()); return; }
   if (m.t === 'leave') { console.log(`  - ${p.name}`); dropPlayer(p); }
 }
+// 서버를 새로 켜기 전부터 열려 있던 폰 화면(새로고침하기 전까지)은 덮치기 · 착지에 자리와 시각을 안 적음 → 마지막으로 알려 준 자리로 채움. 안 그러면 그 폰만 덮치기가 아예 안 먹음
+// (그 화면이 자리에 적는 시각은 '상대들이 보이던 시각'이라 더 되감지 않음: 모두 0)
+function oldPage(f, m) {
+  const v = world.list.flatMap((o) => [o.id, 0]);
+  if (m.t === 'dash') S.dash(world, f, m.s, [f.at + 1, f.x, f.z, m.y], v, clock()); else if (f.fl) S.land(world, f, m.s, m.k, f.fl.n, [f.x, f.z, f.yaw, f.at], v, clock());
+}
 function attach(ws, p) {
-  if (p.ws && p.ws !== ws) { p.ws.player = null; try { p.ws.close(); } catch { /* 무시 */ } }
+  if (p.ws && p.ws !== ws) { p.ws.player = null; try { p.ws.close(4001); } catch { /* 무시 */ } }
   p.ws = ws; p.up = true; ws.player = p;
   if (ws.acct) p.acct = ws.acct;
   send(ws, { t: 'you', id: p.id, name: p.name, color: p.color });
@@ -219,21 +234,32 @@ function attach(ws, p) {
 
 // ---------- HTTP ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
-function sendFile(res, file) {
-  fs.readFile(file, (err, buf) => {
-    if (err) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(buf);
+// 글자 파일은 gzip으로 줄여 보내고(폰 한 대가 받는 양 0.8MB → 0.2MB), 폰은 받은 것을 갖고 있다가 다음에 열 때 '그대로인지'만 물어봄(ETag) → 경기 중에 누가 새로 열어도 와이파이를 덜 붙잡음
+// no-cache = 늘 물어보고 쓰라는 뜻이라, 파일을 고치면 바로 새것이 나감
+const zipped = new Map(); // 파일 → { tag, gz: 줄인 것(Promise) }
+const ZIP = /^(text|application\/json)|svg/;
+function sendFile(req, res, file) {
+  const no = () => { res.writeHead(404); res.end(); };
+  fs.stat(file, (e, st) => {
+    if (e || !st.isFile()) return no();
+    const type = TYPES[path.extname(file)] || 'application/octet-stream', tag = '"' + st.size.toString(36) + '-' + Math.round(st.mtimeMs).toString(36) + '"';
+    const head = { 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: tag, Vary: 'Accept-Encoding' };
+    if (req.headers['if-none-match'] === tag) { res.writeHead(304, head); return res.end(); }
+    const plain = () => fs.readFile(file, (err, buf) => { if (err) return no(); res.writeHead(200, head); res.end(buf); });
+    if (!ZIP.test(type) || !/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return plain();
+    let z = zipped.get(file); if (!z && zipped.size >= 100) zipped.clear(); // (대소문자를 안 가리는 컴퓨터에서 이름을 이리저리 바꿔 불러도 끝없이 쌓이지 않게)
+    if (!z || z.tag !== tag) zipped.set(file, z = { tag, gz: new Promise((ok, bad) => fs.readFile(file, (err, buf) => (err ? bad(err) : zlib.gzip(buf, (er, gz) => (er ? bad(er) : ok(gz)))))) });
+    z.gz.then((gz) => { res.writeHead(200, Object.assign({ 'Content-Encoding': 'gzip' }, head)); res.end(gz); }, () => { zipped.delete(file); plain(); });
   });
 }
 const server = http.createServer((req, res) => {
   let p;
   try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { res.writeHead(400); return res.end(); }
   if (p.includes('\0')) { res.writeHead(400); return res.end(); }
-  if (p === '/') return sendFile(res, path.join(PUBLIC_DIR, 'play.html'));
+  if (p === '/') return sendFile(req, res, path.join(PUBLIC_DIR, 'play.html'));
   if (p === '/host') {
     if (!isLocal(req.socket.remoteAddress)) { res.writeHead(302, { Location: '/' }); return res.end(); }
-    return sendFile(res, path.join(PUBLIC_DIR, 'host.html'));
+    return sendFile(req, res, path.join(PUBLIC_DIR, 'host.html'));
   }
   if (p === '/favicon.ico') { res.writeHead(204); return res.end(); }
   if (p === '/hub.js') { // 허브 연결 스크립트 (허브 없이 켰으면 window.HUB = null)
@@ -249,12 +275,13 @@ const server = http.createServer((req, res) => {
   }
   const file = path.normalize(path.join(PUBLIC_DIR, p));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
-  sendFile(res, file);
+  sendFile(req, res, file);
 });
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 8 * 1024 });
 wss.on('error', () => {});
 wss.on('connection', (ws, req) => {
+  if (LINK) LINK.attach(ws, req); // (빠른 길로 온 것도 아래 'message'로 똑같이 들어옴)
   ws.local = isLocal(req.socket.remoteAddress); ws.isAlive = true; ws.player = null; ws.role = null; ws.acct = null;
   try { req.socket.setNoDelay(true); } catch { /* 무시 */ }
   ws.on('pong', () => { ws.isAlive = true; });
@@ -263,8 +290,7 @@ wss.on('connection', (ws, req) => {
     let m; try { m = JSON.parse(String(raw)); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
     if (m.t === 'host') { if (!ws.local) return send(ws, { t: 'error', code: 'host_local_only' }); ws.role = 'host'; hosts.add(ws); send(ws, hostState()); return; }
-    if (ws.role === 'host') return onHost(ws, m);
-    onPhone(ws, m);
+    try { if (ws.role === 'host') onHost(ws, m); else onPhone(ws, m); } catch (e) { console.error('메시지 처리 오류:', e && e.message); } // 메시지 하나가 잘못돼도 서버는 계속
   });
   ws.on('close', () => {
     hosts.delete(ws);

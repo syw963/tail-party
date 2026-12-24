@@ -115,6 +115,16 @@ function drag(tx, tz, n, x, z, yaw) {
 }
 function straight(tx, tz, x, z, yaw) { for (let j = 0; j < NODES; j++) { const q = P.HIP + (j < 3 ? j * P.OWN : 2 * P.OWN + (j - 2) * P.GAP); tx[j] = x - Math.sin(yaw) * q; tz[j] = z - Math.cos(yaw) * q; } }
 
-const API = { P, NODES, KINDS, sizeOf, pay, worth, clamp, wrap, makeMap, solid, clear, inBush, drag, straight };
+// ---------- 움직임 잇기: 자리는 띄엄띄엄(초당 20~30번) 오고 가끔 빠지므로, 새것이 늦으면 마지막 속도로 이어 감. 폰이 남을 그릴 때와, 서버가 '그 폰에 보이던 자리'를 되짚을 때 같은 셈을 씀 ----------
+const COAST = 120, COAST_END = 300, COAST_M = 1.6; // 0.12초까지는 그대로, 그 뒤 서서히 멈춰 0.3초에 정지. 아무리 빨라도 이 거리(m)까지 (덮치는 사람은 곧 떨어지니까)
+// 마지막 자리 (x, z)에서 ms 뒤. dx · dz · gap: 그 앞 자리에서 여기까지 옮긴 거리와 걸린 시간(ms), fly: 덮치는 중(낮은 담을 넘음). 벽은 안 뚫음. out = [x, z, 마지막 걸음의 몇 배를 더 갔는지]
+function ahead(m, x, z, dx, dz, gap, ms, fly, out) {
+  const d = Math.hypot(dx, dz), t = clamp(ms, 0, COAST_END), s = Math.max(0, t - COAST); let k = gap > 4 && gap < 260 && d / gap < 0.025 ? (t - s * s / (2 * (COAST_END - COAST))) / gap : 0; // (너무 띄엄띄엄이거나 너무 멀리 옮긴 것은 안 이음)
+  if (d * k > COAST_M) k = COAST_M / d;
+  const n = Math.ceil(d * k / 0.4); out[0] = x; out[1] = z; for (let i = 0; i < n; i++) solid(m, out[0] + dx * k / n, out[1] + dz * k / n, P.R, fly, out); // (조금씩 나아감: 한 번에 가면 울타리 건너편으로 밀려날 수 있음)
+  out[2] = k; return out;
+}
+
+const API = { P, NODES, KINDS, sizeOf, pay, worth, clamp, wrap, makeMap, solid, clear, inBush, drag, straight, ahead };
 if (typeof module === 'object' && module.exports) module.exports = API; else globalThis.Rules = API;
 })();

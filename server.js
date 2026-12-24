@@ -223,7 +223,7 @@ function oldPage(f, m) {
   if (m.t === 'dash') S.dash(world, f, m.s, [f.at + 1, f.x, f.z, m.y], v, clock()); else if (f.fl) S.land(world, f, m.s, m.k, f.fl.n, [f.x, f.z, f.yaw, f.at], v, clock());
 }
 function attach(ws, p) {
-  if (p.ws && p.ws !== ws) { p.ws.player = null; try { p.ws.close(); } catch { /* 무시 */ } }
+  if (p.ws && p.ws !== ws) { p.ws.player = null; try { p.ws.close(4001); } catch { /* 무시 */ } }
   p.ws = ws; p.up = true; ws.player = p;
   if (ws.acct) p.acct = ws.acct;
   send(ws, { t: 'you', id: p.id, name: p.name, color: p.color });
@@ -290,8 +290,7 @@ wss.on('connection', (ws, req) => {
     let m; try { m = JSON.parse(String(raw)); } catch { return; }
     if (!m || typeof m.t !== 'string') return;
     if (m.t === 'host') { if (!ws.local) return send(ws, { t: 'error', code: 'host_local_only' }); ws.role = 'host'; hosts.add(ws); send(ws, hostState()); return; }
-    if (ws.role === 'host') return onHost(ws, m);
-    onPhone(ws, m);
+    try { if (ws.role === 'host') onHost(ws, m); else onPhone(ws, m); } catch (e) { console.error('메시지 처리 오류:', e && e.message); } // 메시지 하나가 잘못돼도 서버는 계속
   });
   ws.on('close', () => {
     hosts.delete(ws);

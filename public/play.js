@@ -32,11 +32,13 @@ const tag = (id) => `<b style="color:${colorOf(id)}">${esc(nameOf(id))}</b>`;
 $('name').value = (HUB && HUB.name) || store.get('tail_name');
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 function sendFast(m) { if (!ws || ws.readyState !== 1) return false; const s = JSON.stringify(m); return ws.fast ? ws.fast(s) : (ws.send(s), true); } // 못 보냈으면(길이 밀려 있으면) false
+// 같은 폰에서 QR을 또 찍어 탭이 둘이면 서버가 앞의 것을 끊음(4001). 뒤에 숨은 탭까지 바로 다시 붙으면 둘이 1초마다 서로를 끊으니, 숨은 쪽은 다시 보일 때 이음
+function whenSeen(f) { document.addEventListener('visibilitychange', function on() { if (document.hidden) return; document.removeEventListener('visibilitychange', on); f(); }); }
 function connect() {
   const url = 'ws://' + location.host + '/ws'; try { ws = window.PartyLink ? window.PartyLink.open(url) : new WebSocket(url); } catch { return; }
   ws.onopen = () => { retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key }); };
   ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } onMsg(m); };
-  ws.onclose = () => { $('net').classList.add('on'); clock.reset(); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
+  ws.onclose = (ev) => { $('net').classList.add('on'); clock.reset(); if (ev && ev.code === 4001 && document.hidden) return whenSeen(connect); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
   ws.onerror = () => { try { ws.close(); } catch { /* 무시 */ } };
 }
 const ERR = { full: '자리가 다 찼어요 (최대 8명)', bad_name: '닉네임을 적어 주세요', acct_in_use: '이 계정은 다른 폰에서 이미 참가 중이에요' };

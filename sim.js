@@ -3,8 +3,8 @@
 // 사람의 움직임은 저마다 자기 폰이 계산해서 자리를 알려 줌(move) → 조작이 늦게 느껴지지 않음. 꼬리를 잡았는지는 전부 여기서 정함.
 'use strict';
 const R = require('./public/rules.js');
-const { P, NODES, pay, clamp, wrap, makeMap, solid, clear, inBush, drag, straight, sizeOf } = R;
-const H = 1 / 60, HIST = 45; // 계산 간격 · 되감기용 기록 (0.75초)
+const { P, NODES, pay, clamp, wrap, makeMap, solid, clear, inBush, drag, straight, sizeOf, ahead } = R;
+const H = 1 / 60, HIST = 45, BACK_MS = 700; // 계산 간격 · 되감기용 기록 (0.75초) · 판정할 때 되감는 한계
 const TAU = Math.PI * 2, tmp = [0, 0, 0];
 
 function createWorld() {
@@ -32,6 +32,8 @@ function add(w, id, opt) {
     dist: 0, tm: 0, cd: 0, safe: 0, hang: 0, hid: false, flyAt: 0,
     tail: [],        // 뺏은 꼬리: 원래 주인 id 목록 (앞이 먼저 뺏은 것)
     tx: new Array(NODES).fill(0), tz: new Array(NODES).fill(0), hist: [],
+    at: 0,           // 지금 자리(x · z · yaw)를 잰 시각 (서버 시계). 봇은 늘 지금, 사람은 그 폰이 잰 때
+    leap: 0, fl: null, still: false, // (사람) 마지막 덮치기가 시작된 시각 = 덮치기 번호 · 날아가며 어디까지 훑었는지 { n 번호, x, z, t } · 소식이 끊겨 멈춰 있는지
     score: 0, steals: 0, lost: 0, best: 0, blocks: 0, by: null,
   };
   w.list.push(f); spawn(w, f);
@@ -65,8 +67,8 @@ function openYaw(m, x, z) {
 function put(w, f, x, z, yaw) {
   f.x = x; f.z = z; f.yaw = yaw; f.v = f.kx = f.kz = 0; f.seq++;
   f.st = 'run'; f.dist = f.tm = f.cd = f.hang = 0; f.tail = []; f.hid = false; f.hist.length = 0;
-  straight(f.tx, f.tz, x, z, yaw);
-  if (!f.bot && !f.dummy) w.ev.push({ k: 'spawn', id: f.id, s: f.seq, x, z, yaw });
+  straight(f.tx, f.tz, x, z, yaw); f.at = w.now;
+  if (!f.bot && !f.dummy) { f.leap = 0; f.fl = null; mark(f, w.now); w.ev.push({ k: 'spawn', id: f.id, s: f.seq, x, z, yaw }); }
 }
 function toLobby(w) {
   w.mode = 'lobby'; w.t = 0; w.rows = null; w.leader = null; w.map = makeMap(0.78);
@@ -92,21 +94,45 @@ function startMatch(w, dur) {
 const frozen = (w) => w.mode === 'count' || w.mode === 'over';
 
 // ---------- 사람: 폰이 알려 준 것 ----------
-// 자리. vt = 그 폰 화면에 보이던 상대들의 시각(서버 시계, ms) → 덮치는 중이면 그때 보이던 자리로 되감아 판정
-function move(w, f, s, x, z, yaw, vt) {
+// 자리는 빠른 길로 와서 가끔 빠지고, 덮치기 · 착지(확실한 길)와 순서가 뒤바뀔 수 있음. 그래서 무엇이 빠지거나 먼저 와도 판정이 같도록
+//  - 자리마다 폰이 잰 시각(서버 시계에 맞춘 것)이 있음 → 옛 자리는 버리고, 띄엄띄엄 와도 그 사이를 시각대로 이음
+//  - 날아가는 중의 자리에는 덮치기가 언제 어디서 시작됐는지가 같이 있음 → 'dash'보다 먼저 와도 거기서부터 훑음. 'land'에는 마지막 자리가 있음
+//  - see = 그 폰이 상대마다 얼마나(ms) 늦춰서 그리고 있었는지 [id, ms, id, ms …] → 그때 그 화면에 보이던 자리로 되감아 판정
+// now = 이 소식이 온 서버 시각
+function move(w, f, s, x, z, yaw, t, d, see, now) {
   if (s !== f.seq || f.st === 'out' || w.mode === 'over') return;
-  const m = w.map; x = clamp(x, -m.hx, m.hx); z = clamp(z, -m.hz, m.hz);
-  if (w.mode === 'count') { f.yaw = yaw; return; }
-  if (Math.hypot(x - f.x, z - f.z) > 6) { x = f.x; z = f.z; w.ev.push({ k: 'spawn', id: f.id, s: ++f.seq, x, z, yaw }); } // (너무 멀리 뛰었으면 제자리로)
-  const x0 = f.x, z0 = f.z; f.x = x; f.z = z; f.yaw = yaw;
-  if (f.st === 'fly') sweep(w, f, x0, z0, x, z, clamp(vt || w.now, w.now - 700, w.now));
+  if (d) dash(w, f, s, d, see, now);
+  if (!take(w, f, x, z, yaw, Math.min(t, now)) || !d || f.st !== 'fly' || f.fl.n !== d[0]) return; // (이미 떨어진 뒤의 자리는 안 훑음: 착지 소식이 아직 안 온 것)
+  sweep(w, f, f.x, f.z, f.at, see, now);
 }
-function dash(w, f, yaw, vt) {
+// 덮치기 시작. d = [시작한 시각, x, z, 방향]
+function dash(w, f, s, d, see, now) {
+  if (s !== f.seq || !(d[0] > f.leap)) return; f.leap = d[0]; // (같은 덮치기를 두 번 듣지 않음)
   if (frozen(w) || f.st !== 'run') return;
-  f.yaw = yaw; f.st = 'fly'; f.flyAt = w.now; f.safe = 0; w.ev.push({ k: 'pounce', id: f.id });
-  sweep(w, f, f.x, f.z, f.x, f.z, clamp(vt || w.now, w.now - 700, w.now));
+  const t = Math.min(d[0], now); take(w, f, d[1], d[2], d[3], t); if (s !== f.seq) return;
+  const ok = near(f, d[1], d[2], t);
+  f.st = 'fly'; f.flyAt = w.now; f.safe = 0; f.fl = { n: d[0], x: ok ? d[1] : f.x, z: ok ? d[2] : f.z, t }; w.ev.push({ k: 'pounce', id: f.id });
+  sweep(w, f, f.fl.x, f.fl.z, t, see, now);
 }
-function land(w, f, why) { if (f.st === 'fly') fall(w, f, why === 'wall' ? 'wall' : 'miss'); }
+// 착지. n = 덮치기 번호(시작한 시각), a = 마지막 자리 [x, z, 방향, 시각]
+function land(w, f, s, why, n, a, see, now) {
+  if (s !== f.seq || f.st !== 'fly' || n !== f.fl.n) return;
+  const t = Math.min(a[3], now); take(w, f, a[0], a[1], a[2], t); if (s !== f.seq) return;
+  if (near(f, a[0], a[1], t)) sweep(w, f, a[0], a[1], t, see, now);
+  if (f.st === 'fly') fall(w, f, why === 'wall' ? 'wall' : 'miss');
+}
+// 그 시각에 거기 있을 수 있는지: 뛰고 덮치면 초속 11m까지 감 + 넉넉히 6m. (자리가 빠지면 한 번에 멀리 옮겨 온 것처럼 보이므로 지난 시간만큼 봐 줌)
+const near = (f, x, z, t) => Math.hypot(x - f.x, z - f.z) <= 6 + 0.011 * Math.abs(t - f.at);
+// 새 자리 하나를 받음 (늦게 온 옛 자리면 false). 지난 자리와의 사이도 시각대로 이어서 기록해 둠 = 다른 폰들이 그리는 모습
+function take(w, f, x, z, yaw, t) {
+  if (!(t > f.at)) return false;
+  const m = w.map, t0 = f.at, x0 = f.x, z0 = f.z, y0 = f.yaw; x = clamp(x, -m.hx, m.hx); z = clamp(z, -m.hz, m.hz);
+  if (w.mode === 'count') { x = x0; z = z0; } else if (!near(f, x, z, t)) { x = x0; z = z0; if (f.st === 'fly') f.st = 'run'; w.ev.push({ k: 'spawn', id: f.id, s: ++f.seq, x, z, yaw }); } // (너무 멀리 뛰었으면 제자리로)
+  const n = clamp(Math.ceil((t - t0) / (H * 1000)), 1, HIST), dy = wrap(yaw - y0);
+  for (let i = 1; i <= n; i++) { const k = i / n; f.x = x0 + (x - x0) * k; f.z = z0 + (z - z0) * k; f.yaw = wrap(y0 + dy * k); drag(f.tx, f.tz, nodeCount(f), f.x, f.z, f.yaw); mark(f, t0 + (t - t0) * k); }
+  f.at = t; return true;
+}
+function mark(f, t) { f.hist.push({ t, x: f.x, z: f.z, yaw: f.yaw, n: nodeCount(f), tx: f.tx.slice(), tz: f.tz.slice() }); if (f.hist.length > HIST) f.hist.shift(); }
 
 // ---------- 한 칸 진행 ----------
 function step(w) {
@@ -132,9 +158,8 @@ function step(w) {
       f.x += f.kx * h; f.z += f.kz * h; const k = Math.exp(-6 * h); f.kx *= k; f.kz *= k;
       solid(w.map, f.x, f.z, P.R, f.st === 'fly', tmp); f.x = tmp[0]; f.z = tmp[1];
     } else if (f.st === 'fly' && w.now - f.flyAt > 900) fall(w, f, 'miss'); // (폰이 끊겨서 떨어졌다는 말이 안 온 경우)
-    drag(f.tx, f.tz, nodeCount(f), f.x, f.z, f.yaw); nest(w, f, h, fz);
-    f.hid = f.st === 'run' && inBush(w.map, f.x, f.z);
-    f.hist.push({ t: w.now, x: f.x, z: f.z, yaw: f.yaw, n: nodeCount(f), tx: f.tx.slice(), tz: f.tz.slice() }); if (f.hist.length > HIST) f.hist.shift();
+    if (f.bot || f.dummy) { drag(f.tx, f.tz, nodeCount(f), f.x, f.z, f.yaw); mark(f, w.now); f.at = w.now; } else f.still = w.now - f.at > 250; // (사람의 자리 · 꼬리는 소식이 올 때 take에서)
+    nest(w, f, h, fz); f.hid = f.st === 'run' && inBush(w.map, f.x, f.z);
   }
   for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) if (L[i].bot && L[j].bot) apart(L[i], L[j]);
   if (w.mode === 'play') lead(w);
@@ -154,18 +179,27 @@ function fall(w, f, why) { f.st = 'down'; f.tm = why === 'block' || why === 'cla
 function botFly(w, f, h) {
   const d = Math.min(P.FLY_V * h, f.dist), x0 = f.x, z0 = f.z;
   solid(w.map, f.x + Math.sin(f.yaw) * d, f.z + Math.cos(f.yaw) * d, P.R, true, tmp); f.x = tmp[0]; f.z = tmp[1]; f.dist -= d; const hit = tmp[2];
-  if (sweep(w, f, x0, z0, f.x, f.z, w.now)) return;
+  f.fl = { n: 0, x: x0, z: z0, t: w.now }; if (sweep(w, f, f.x, f.z, w.now, null, w.now)) return;
   if (hit && Math.hypot(f.x - x0, f.z - z0) < d * 0.5) fall(w, f, 'wall'); else if (f.dist <= 1e-6) fall(w, f, 'miss');
 }
-// 그 시각(ms)에 있던 자리
-function at(f, t) { const L = f.hist; for (let i = L.length - 1; i >= 0; i--) if (L[i].t <= t + 0.5) return L[i]; return L[0] || null; }
-// 덮치는 사람이 (x0, z0) → (x1, z1)로 지나가는 동안 처음 닿은 상대를 찾음
-function sweep(w, f, x0, z0, x1, z1, t) {
-  const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 0.2)), O = [];
-  for (const o of w.list) { if (o === f || o.st === 'out' || o.safe > 0) continue; const p = at(o, t); if (p && Math.hypot(p.x - x1, p.z - z1) < 14) O.push([o, p]); }
+// 그 시각(ms)에 있던 자리. 사람의 소식이 그 시각까지 안 왔으면 폰들이 그리는 것처럼 마지막 속도로 잠깐 더 나아간 자리
+function at(w, f, t) {
+  const L = f.hist, e = L[L.length - 1]; if (!e) return null;
+  if (t < e.t) { let i = L.length - 1; while (i > 0 && L[i - 1].t + L[i].t > 2 * t) i--; return L[i]; } // (가장 가까운 기록)
+  if (f.bot || f.dummy || f.st === 'down' || t <= e.t) return e;
+  const b = L[Math.max(0, L.length - 4)]; ahead(w.map, e.x, e.z, e.x - b.x, e.z - b.z, e.t - b.t, t - e.t, f.st === 'fly', tmp); const X = tmp[0] - e.x, Z = tmp[1] - e.z;
+  return { t, x: e.x + X, z: e.z + Z, yaw: e.yaw, n: e.n, tx: e.tx.map((v) => v + X), tz: e.tz.map((v) => v + Z) };
+}
+// 덮치는 사람이 지난번에 훑은 자리(f.fl)에서 (x1, z1)까지 지나가는 동안 처음 닿은 상대를 찾음. t1 = 여기에 온 시각
+// 자리가 빠져서 한 번에 멀리 훑더라도, 지나간 곳마다 그때 그 폰 화면에 보이던 상대의 자리(see)와 견줌. 봇은 see 없이 마지막으로 알려진 자리와 견줌
+function sweep(w, f, x1, z1, t1, see, now) {
+  const { x: x0, z: z0, t: t0 } = f.fl, n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 0.2)), O = []; if (t1 < t0) return false; f.fl = { n: f.fl.n, x: x1, z: z1, t: t1 };
+  const then = (o, t) => { if (!see) return o.hist[o.hist.length - 1]; let i = 0; while (i < see.length && see[i] !== o.id) i += 2; return at(w, o, clamp(t - (i < see.length ? see[i + 1] : 80), now - BACK_MS, now)); };
+  for (const o of w.list) { if (o === f || o.st === 'out' || o.safe > 0) continue; const p = then(o, t1); if (p && Math.hypot(p.x - x1, p.z - z1) < 14) O.push(o); }
   for (let i = 0; i <= n; i++) {
     const x = x0 + (x1 - x0) * i / n, z = z0 + (z1 - z0) * i / n; let get1 = null, gd = 9;
-    for (const [o, p] of O) {
+    for (const o of O) {
+      const p = then(o, t0 + (t1 - t0) * i / n);
       const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz) || 1e-6;
       if (d < P.BODY && clear(w.map, x, z, p.x, p.z, 0, true)) {
         if (o.st !== 'down' && (dx * Math.sin(p.yaw) + dz * Math.cos(p.yaw)) / d > P.FRONT) { bump(w, f, o, dx / d, dz / d); return true; } // 앞모습에 부딪힘 (넘어진 사람은 못 막음)
@@ -173,7 +207,7 @@ function sweep(w, f, x0, z0, x1, z1, t) {
       }
       for (let j = 1; j < p.n; j++) { const q = Math.hypot(p.tx[j] - x, p.tz[j] - z); if (q < P.GRAB && q < gd && clear(w.map, x, z, p.tx[j], p.tz[j], 0, true)) { gd = q; get1 = o; } }
     }
-    if (get1) { f.x = x; f.z = z; steal(w, f, get1); return true; }
+    if (get1) { if (f.bot) { f.x = x; f.z = z; } steal(w, f, get1); return true; } // (사람의 자리는 폰이 알려 준 그대로: 뒤로 당기면 남들 화면에서 덜컥거림)
   }
   return false;
 }
@@ -348,7 +382,7 @@ function findPath(m, x0, z0, x1, z1) {
 function botAim(f, o, L) {
   let bj = 1, bd = 1e9; const n = nodeCount(o);
   for (let j = 1; j < n; j++) { const d = Math.hypot(o.tx[j] - f.x, o.tz[j] - f.z); if (d < bd) { bd = d; bj = j; } }
-  const H0 = o.hist[Math.max(0, o.hist.length - 10)], H1 = o.hist[o.hist.length - 1], q = H0 && H1 && H1.t > H0.t ? 1000 / (H1.t - H0.t) : 0, vx = q ? (H1.x - H0.x) * q : 0, vz = q ? (H1.z - H0.z) * q : 0;
+  const H0 = o.hist[Math.max(0, o.hist.length - 10)], H1 = o.hist[o.hist.length - 1], q = H0 && H1 && H1.t > H0.t && !o.still ? 1000 / (H1.t - H0.t) : 0, vx = q ? (H1.x - H0.x) * q : 0, vz = q ? (H1.z - H0.z) * q : 0;
   const T = bd / P.FLY_V * L.lead;
   const x = o.tx[bj] + vx * T, z = o.tz[bj] + vz * T, dx = x - f.x, dz = z - f.z, d = Math.hypot(dx, dz) || 1e-6;
   const e = (Math.random() + Math.random() - 1) * L.err; // 조준이 조금씩 빗나감

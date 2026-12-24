@@ -1,9 +1,10 @@
 // 폰 화면: 1인칭으로 뛰다가 조준점이 노래지면 눌러서 덮침. 내 움직임은 여기서 바로 계산하고(rules.js의 숫자 · 벽) 자리를 서버에 알려 줌.
-// 꼬리를 잡았는지는 서버가 정해서 알려 줌('steal'). 다른 사람은 조금 전(0.06~0.2초) 자리를 부드럽게 이어서 그림.
+// 꼬리를 잡았는지는 서버가 정해서 알려 줌('steal'). 다른 사람은 조금 전(0.05~0.1초) 자리를 부드럽게 이어서 그림.
+// 서버와는 길이 둘: 자리처럼 새것이 오면 옛것은 쓸모없는 것은 빠른 길(허브의 PartyLink, 가끔 빠짐), 나머지는 확실한 길(웹소켓). 두 길 사이에는 순서가 뒤바뀔 수 있음
 import { THREE, buildWorld, lights, Tails, Bits, label } from './world.js';
 import { makeCharacter, makeShadows } from './avatar.js';
 import { sfx } from './sfx.js';
-const R = globalThis.Rules, { P, NODES, clamp, wrap, solid, clear, drag, straight, pay, worth } = R;
+const R = globalThis.Rules, { P, NODES, clamp, wrap, solid, clear, drag, straight, pay, worth, ahead } = R;
 
 // ---------- 조작감 숫자 ----------
 const LOOK = 0.0054, MOUSE = 0.0022, PITCH = 1.1; // 둘러보기: 폰(rad/px) · 마우스 · 위아래 한계
@@ -12,6 +13,8 @@ const FOV = 64, FOV_FLY = 80;                     // 시야각: 보통 · 덮칠
 const EARLY = 260;                                // 다시 덮칠 수 있기 직전(ms)에 미리 누른 것도 받아 줌
 const BEHIND = 8;                                 // 뒤에서 이 거리(m) 안에 나를 보고 있으면 백미러가 빨개짐
 const SLIDE = 0.12;                               // 덮치기가 끝나고 넘어지기 전 짬 (그사이 잡았다는 소식이 오면 안 넘어짐)
+// 다른 사람을 얼마나 과거로 그릴지(ms). 사람마다 '평소' 소식이 늦는 만큼만: 최근 72번 가운데 65%가 안 끊길 폭. 나머지는 마지막 속도로 잠깐 이어 그리고(rules.js의 ahead), 틀린 만큼은 FIX초에 걸쳐 맞춤
+const LAG_MIN = 30, LAG_MAX = 100, AGES = 72, AGE_Q = 0.65, FIX = 0.1;
 const MAX_PIXELS = 1.4e6, MIRROR = [196, 58];     // 한 번에 그리는 점 개수 상한 · 백미러 크기(px, play.html의 #mirror와 같게)
 
 const $ = (id) => document.getElementById(id);
@@ -28,8 +31,9 @@ const people = new Map(), colors = new Map(), colorOf = (id) => colors.get(id) |
 const tag = (id) => `<b style="color:${colorOf(id)}">${esc(nameOf(id))}</b>`;
 $('name').value = (HUB && HUB.name) || store.get('tail_name');
 function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+function sendFast(m) { if (!ws || ws.readyState !== 1) return false; const s = JSON.stringify(m); return ws.fast ? ws.fast(s) : (ws.send(s), true); } // 못 보냈으면(길이 밀려 있으면) false
 function connect() {
-  try { ws = new WebSocket('ws://' + location.host + '/ws'); } catch { return; }
+  const url = 'ws://' + location.host + '/ws'; try { ws = window.PartyLink ? window.PartyLink.open(url) : new WebSocket(url); } catch { return; }
   ws.onopen = () => { retry = 0; $('net').classList.remove('on'); if (HUB && HUB.token) send({ t: 'auth', hub: HUB.token }); send({ t: 'hello', key }); };
   ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } onMsg(m); };
   ws.onclose = () => { $('net').classList.add('on'); clock.reset(); retry = Math.min(retry + 1, 6); setTimeout(connect, 400 * retry); };
@@ -64,16 +68,18 @@ let lock = null; // 화면이 꺼지지 않게 (되는 브라우저만)
 function keepAwake() { try { if (navigator.wakeLock && !lock) navigator.wakeLock.request('screen').then((l) => { lock = l; l.addEventListener('release', () => { lock = null; }); }).catch(() => {}); } catch { /* 무시 */ } }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && my) keepAwake(); else resetInput(); });
 
-// 서버 시계 맞추기 + 다른 사람을 얼마나 과거로 그릴지. 소식이 가장 빨리 온 때를 기준으로 삼고, 평소에 늦는 만큼(가운데보다 조금 위)만 여유를 둠
+// 서버 시계 맞추기: 최근 소식 가운데 가장 빨리 온 것을 기준으로 삼음 (off = 내 시계 - 서버 시계). 내 자리를 잰 시각도, 남을 그릴 시각도 이 시계로
 const clock = {
-  L: [], off: null, delay: 80,
-  reset() { this.L.length = 0; this.off = null; },
-  got(T, net) {
-    const d = performance.now() - T; this.L.push(d); if (this.L.length > 80) this.L.shift();
-    const s = this.L.slice().sort((a, b) => a - b); this.off = this.off === null ? s[0] : lerp(this.off, s[0], 0.2);
-    this.delay = lerp(this.delay, clamp(net + 8 + (s[Math.floor(s.length * 0.7)] - s[0]), 40, 170), 0.08);
+  L: [], off: null, want: 0, last: -1, odd: 0,
+  reset() { this.L.length = 0; this.last = -1; }, // 연결이 끊겼을 때 (서버를 다시 켰으면 시계도 처음부터 감)
+  got(T) { // 새 소식이면 true, 뒤늦게 온 옛것이면 false
+    if (T <= this.last) return false; this.last = T; const d = performance.now() - T;
+    if (d - this.want < 1500) this.odd = 0; else if (++this.odd > 20) this.L.length = this.odd = 0; // (계속 1.5초 넘게 어긋나면 컴퓨터가 잠들었다 깬 것 → 새로 맞춤)
+    this.L.push(d); if (this.L.length > 160) this.L.shift(); this.want = Math.min(...this.L);
+    if (this.off === null || this.L.length < 20 || Math.abs(this.want - this.off) > 250) this.off = this.want; return true;
   },
-  view() { return this.off === null ? 0 : performance.now() - this.off - this.delay; }, // 화면에 보이는 상대들의 시각 (서버 시계)
+  tick(dt) { if (this.off !== null) this.off += clamp(this.want - this.off, -50 * dt, 50 * dt); }, // 기준이 바뀌면 천천히 옮김 (남들이 한꺼번에 튀지 않게)
+  of(t) { return this.off === null ? 0 : t - this.off; }, // 내 시계의 t는 서버 시계로 언제인지
 };
 
 // ---------- 화면 준비 ----------
@@ -116,17 +122,24 @@ addEventListener('resize', layout); addEventListener('orientationchange', () => 
 // ---------- 나 ----------
 const me = { on: false, s: 0, x: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vz: 0, st: 'run', cd: 0, tm: 0, dyaw: 0, dist: 0, spin: 0, spinTo: 0, spinCd: 0, bob: 0, tx: new Array(NODES).fill(0), tz: new Array(NODES).fill(0), y: 0, roll: 0, lean: 0, by: null, outAt: 0, tail: [], hid: false, want: 0, safe: false, hang: 0, score: 0 };
 const frozen = () => !F || F.m === 'count' || F.m === 'over';
-function onSpawn(m) { me.on = true; me.s = m.s; me.x = m.x; me.z = m.z; me.yaw = m.y; me.pitch = 0; me.vx = me.vz = 0; me.st = 'run'; me.cd = me.tm = me.spin = 0; me.by = null; straight(me.tx, me.tz, me.x, me.z, me.yaw); $('out').classList.remove('on'); sentAt = 0; }
-let sentAt = 0;
-function sendPos(force) { const t = performance.now(); if (!me.on || me.st === 'out' || (!force && t - sentAt < (me.st === 'fly' ? 14 : (F ? F.net : 50) - 4))) return; sentAt = t; send({ t: 'p', a: [me.s, Math.round(me.x * 100) / 100, Math.round(me.z * 100) / 100, Math.round(wrap(me.yaw) * 1000) / 1000, Math.round(clock.view())] }); }
+function onSpawn(m) { me.on = true; me.s = m.s; me.x = m.x; me.z = m.z; me.yaw = m.y; me.pitch = 0; me.vx = me.vz = 0; me.st = 'run'; me.cd = me.tm = me.spin = 0; me.by = null; straight(me.tx, me.tz, me.x, me.z, me.yaw); $('out').classList.remove('on'); nextAt = 0; }
+// 내 자리 알리기. '지난번에서 얼마 지났나'가 아니라 정해 둔 시각표(nextAt)대로 → 화면이 초당 30 · 45 · 90번 그려지는 폰도 똑같은 횟수로 보냄. 덮치는 중에는 그릴 때마다
+let nextAt = 0, drawnAt = 0; // 다음에 보낼 시각 · 지금 화면(= 지금 내 자리)의 시각
+const r2 = (v) => Math.round(v * 100) / 100, here = () => [r2(me.x), r2(me.z), Math.round(wrap(me.yaw) * 1000) / 1000, Math.round(clock.of(drawnAt))]; // [x, z, 방향, 잰 시각(서버 시계)]
+function sendPos() {
+  const t = drawnAt, net = me.st === 'fly' ? 14 : F ? F.net : 50; if (!me.on || me.st === 'out' || clock.off === null || t < nextAt - 4) return;
+  const m = { t: 'p', a: [me.s, ...here()] }; if (me.st === 'fly') { m.d = me.leap; m.v = views(); } // (날아가는 중에는 어디서 시작했는지도: 'dash'보다 먼저 닿을 수 있음)
+  if (sendFast(m)) { nextAt += net; if (nextAt < t) nextAt = t + net; } // (밀렸다고 몰아서 보내지 않음)
+}
+function views() { const v = []; for (const o of others.values()) if (o.on && o.st !== 4 && Math.hypot(o.x - me.x, o.z - me.z) < 16) v.push(o.id, Math.round(o.lag)); return v; } // 가까운 상대마다 얼마나 과거로 그리고 있는지 → 서버가 내 화면에 보이던 자리로 판정
 function press() { me.want = performance.now() + EARLY; tryDash(); } // 누르면 바로 덮침
 function tryDash() { if (!me.want || performance.now() > me.want) { me.want = 0; return; } if (me.st === 'run' && me.cd <= 0 && me.on && !frozen()) { me.want = 0; launch(); } }
 function launch() {
   const t = target(); me.dyaw = me.yaw; if (t.turn) { me.dyaw = wrap(me.yaw + t.turn); me.yaw = me.dyaw; }
-  me.dist = P.DASH; me.st = 'fly'; sendPos(true); send({ t: 'dash', s: me.s, y: me.dyaw, v: Math.round(clock.view()) }); sfx.pounce(); vibe(20);
+  me.dist = P.DASH; me.st = 'fly'; nextAt = 0; const a = here(); me.leap = [a[3], a[0], a[1], a[2]]; send({ t: 'dash', s: me.s, d: me.leap, v: views() }); sfx.pounce(); vibe(20);
 }
-function touchDown(why) { send({ t: 'land', s: me.s, k: why }); me.st = 'slide'; me.tm = SLIDE; me.why = why; }
-function tumble(sec) { me.st = 'down'; me.tm = sec; }
+function touchDown(why) { send({ t: 'land', s: me.s, k: why, n: me.leap[0], a: here(), v: views() }); me.st = 'slide'; me.tm = SLIDE; me.why = why; } // (마지막 자리도 같이: 날아가는 중의 자리가 빠졌어도 판정은 그대로)
+function tumble(sec) { if (me.st === 'out') return; me.st = 'down'; me.tm = sec; }
 function spinBack() { if (me.spinCd > 0 || me.spin > 0 || frozen() || me.st !== 'run') return; me.spin = P.SPIN; me.spinCd = P.SPIN_CD; sfx.spin(); coach.did('spin'); }
 const tmp = [0, 0, 0];
 function moveMe(dt) {
@@ -138,7 +151,7 @@ function moveMe(dt) {
   if (me.st === 'fly') {
     const d = Math.min(P.FLY_V * dt, me.dist), x = me.x, z = me.z; solid(m, x + Math.sin(me.dyaw) * d, z + Math.cos(me.dyaw) * d, P.R, true, tmp);
     me.x = tmp[0]; me.z = tmp[1]; me.dist -= d; me.vx = Math.sin(me.dyaw) * 9; me.vz = Math.cos(me.dyaw) * 9;
-    if (tmp[2] && Math.hypot(me.x - x, me.z - z) < d * 0.5) { sendPos(true); touchDown('wall'); sfx.bonk(); } else if (me.dist <= 1e-6) { sendPos(true); touchDown('miss'); }
+    if (tmp[2] && Math.hypot(me.x - x, me.z - z) < d * 0.5) { touchDown('wall'); sfx.bonk(); } else if (me.dist <= 1e-6) touchDown('miss');
     return;
   }
   if (me.st === 'slide') { me.tm -= dt; if (me.tm <= 0) { tumble(P.DOWN - SLIDE); sfx.miss(); vibe(40); } }
@@ -177,24 +190,39 @@ function target() {
 const others = new Map();
 function makeOther(id) {
   const p = people.get(id) || { name: '?', color: '#888888' }, av = makeCharacter({ name: p.name }, p.color), lb = label(p.name, p.color); scene.add(av.group); scene.add(lb);
-  return { id, av, lb, name: p.name, color: p.color, S: [], on: false, x: 0, z: 0, yaw: 0, st: 0, bit: 0, n: 3, tx: new Array(NODES).fill(0), tz: new Array(NODES).fill(0), step: 0, safe: false, ghost: false, sp: 0 };
+  return { id, av, lb, name: p.name, color: p.color, S: [], life: 0, ages: [], want: 60, lag: 0, cx: 0, cz: 0, cy: 0, on: false, x: 0, z: 0, yaw: 0, st: 0, bit: 0, n: 3, tx: new Array(NODES).fill(0), tz: new Array(NODES).fill(0), step: 0, safe: false, ghost: false, sp: 0 };
 }
 function dropOther(id) { const o = others.get(id); if (!o) return; scene.remove(o.av.group, o.lb); o.av.mat.dispose(); o.lb.material.map.dispose(); o.lb.material.dispose(); others.delete(id); }
 function onFrame(m) {
-  clock.got(m.T, m.net); F = m; if (!my) return;
-  for (const a of m.f) {
-    if (a[0] === my.id) { me.tail = a[8]; me.score = a[7]; me.hang = a[6]; me.hid = !!(a[5] & 1); me.safe = !!(a[5] & 2); if (a[4] === 4 && me.st !== 'out' && me.on) { me.st = 'out'; me.outAt = performance.now(); } continue; }
+  if (clock.last < 0) for (const o of others.values()) o.S.length = 0; // (새로 연결됨)
+  if (!clock.got(m.T)) return; F = m; if (!my) return; const now = clock.of(performance.now());
+  for (const a of m.f) { // (a의 뜻은 server.js의 out)
+    if (a[0] === my.id) { me.tail = a[8]; me.score = a[7]; me.hang = a[6]; me.hid = !!(a[5] & 1); me.safe = !!(a[5] & 2); if (a[4] === 4 && a[10] === me.s && me.st !== 'out' && me.on) { /* (다시 태어난 뒤에 온 지난번 소식이 아니면) */ me.st = 'out'; me.outAt = performance.now(); } continue; }
     let o = others.get(a[0]); if (!o) { if (!people.has(a[0])) continue; o = makeOther(a[0]); others.set(a[0], o); }
-    o.S.push([m.T, a[1], a[2], a[3], a[4], a[5]]); if (o.S.length > 24) o.S.shift(); o.tail = a[8]; o.score = a[7]; o.seen = m.T;
+    if (o.life !== a[10]) { o.life = a[10]; o.S.length = 0; o.cx = o.cz = o.cy = 0; o.on = false; } // (새로 태어났으면 옛 자리에서 미끄러져 오지 않게)
+    arrive(o, [m.T - a[9], a[1], a[2], a[3], a[4], a[5]], now); o.tail = a[8]; o.score = a[7]; o.seen = m.T;
   }
   for (const [id, o] of others) if (o.seen !== m.T) dropOther(id);
   hud();
 }
-function sample(o, t) { // 그 시각의 자리. 소식이 늦으면 마지막 속도로 잠깐(0.12초) 이어 그림
-  const S = o.S, n = S.length; if (!n) return false; let i = n - 1; while (i > 0 && S[i][0] > t) i--;
-  const a = S[i], b = S[i + 1]; let x = a[1], z = a[2], y = a[3], far = false;
-  if (b && t >= a[0]) { const k = (t - a[0]) / (b[0] - a[0]); far = Math.hypot(b[1] - a[1], b[2] - a[2]) > 3; if (!far) { x += (b[1] - a[1]) * k; z += (b[2] - a[2]) * k; } y += wrap(b[3] - a[3]) * k; }
-  else if (!b && i > 0 && a[4] < 3) { const p = S[i - 1], q = Math.min(120, t - a[0]) / (a[0] - p[0]); if (q > 0 && Math.hypot(a[1] - p[1], a[2] - p[2]) < 1.5) { x += (a[1] - p[1]) * q; z += (a[2] - p[2]) * q; } }
+// 새 자리 s = [잰 시각, x, z, 방향, 상태, 비트]를 넣음. 자리를 '온 때'가 아니라 '잰 때'에 놓으므로 들쭉날쭉 와도 고르게 움직임. now = 지금 서버 시각
+function arrive(o, s, now) {
+  const S = o.S, last = S[S.length - 1]; if (last && s[0] <= last[0]) { if (s[0] === last[0]) { last[4] = s[4]; last[5] = s[5]; } return; } // 이미 받은 자리 (상태만 바뀌었을 수 있음)
+  if (last && now - last[0] < 2000) { // 새것이 오기 직전까지 가진 것이 얼마나 묵어 있었나 → 이 사람을 얼마나 과거로 그릴지
+    o.ages.push(now - last[0]); if (o.ages.length > AGES) o.ages.shift(); o.want = o.ages.slice().sort((a, b) => a - b)[Math.floor(o.ages.length * AGE_Q)];
+  }
+  const t = now - o.lag, fix = last && o.on && t > last[0], a = fix && spotAt(S, t); S.push(s); if (S.length > 24) S.shift();
+  if (fix) { const b = spotAt(S, t); o.cx += a[0] - b[0]; o.cz += a[1] - b[1]; o.cy += wrap(a[2] - b[2]); if (Math.hypot(o.cx, o.cz) > 3) o.cx = o.cz = 0; } // 이어 그리던 자리와 실제 자리의 차이는 한 번에 옮기지 않고 서서히 줄임 (너무 멀면 그냥 옮김)
+}
+function spotAt(S, t) { // 그 시각의 자리 [x, z, 방향, 그때의 기록]. 가장 새 자리보다 뒤면 마지막 속도로 잠깐 더
+  let i = S.length - 1; while (i > 0 && S[i][0] > t) i--; const a = S[i], b = S[i + 1], p = S[i - 1];
+  if (b) { const k = clamp((t - a[0]) / (b[0] - a[0]), 0, 1); return [a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + wrap(b[3] - a[3]) * k, a]; }
+  if (!p || a[4] > 2) return [a[1], a[2], a[3], a];
+  const q = ahead(world.map, a[1], a[2], a[1] - p[1], a[2] - p[2], a[0] - p[0], t - a[0], a[4] === 2, []); return [q[0], q[1], a[3] + clamp(wrap(a[3] - p[3]) * q[2], -0.5, 0.5), a];
+}
+function sample(o, now, dt) { // 지금 화면에 그릴 자리
+  if (!o.S.length) return false; const want = clamp(o.want, LAG_MIN, LAG_MAX); o.lag = o.lag ? o.lag + clamp(want - o.lag, -60 * dt, 200 * dt) : want; // (늘릴 때는 빨리, 줄일 때는 천천히)
+  const q = Math.exp(-dt / FIX), [x0, z0, y0, a] = spotAt(o.S, now - o.lag); o.cx *= q; o.cz *= q; o.cy *= q; const x = x0 + o.cx, z = z0 + o.cz, y = y0 + o.cy;
   const jump = o.on && Math.hypot(x - o.x, z - o.z) > 3; o.mv = o.on && !jump ? Math.hypot(x - o.x, z - o.z) : 0; o.x = x; o.z = z; o.yaw = wrap(y);
   if (!o.on || jump || (o.st === 4 && a[4] !== 4)) straight(o.tx, o.tz, x, z, o.yaw);
   o.st = a[4]; o.bit = a[5]; o.safe = !!(a[5] & 2); o.on = true; return true;
@@ -203,9 +231,9 @@ let threat = false, threatAt = 0, dangerT = -9, aimAt = { k: null, o: null, turn
 const GOLD = new THREE.Color('#fff06a'), glows = Array.from({ length: NODES }, () => new THREE.Color()), glow = (i, c, T) => glows[i].set(c).lerp(GOLD, 0.55 + 0.45 * Math.sin(T * 13));
 const kind = () => (state && state.kind) || 'hunt';
 function drawOthers(dt, T) {
-  const vt = clock.view(), x2 = F && F.k > 1; let danger = false; tails.begin(); shadows.begin();
+  const now = clock.of(drawnAt), x2 = F && F.k > 1; let danger = false; tails.begin(); shadows.begin();
   for (const o of others.values()) {
-    if (!sample(o, vt)) continue;
+    if (!sample(o, now, dt)) continue;
     const tn = (o.tail || []).length; o.n = 3 + tn; drag(o.tx, o.tz, o.n, o.x, o.z, o.yaw);
     const dx = o.x - me.x, dz = o.z - me.z, d = Math.hypot(dx, dz), out = o.st === 4, shown = tn >= P.SHOW, hid = !!(o.bit & 1) && d > 2.8; o.ghost = hid && !shown;
     o.av.group.visible = !out && !(hid && !shown) && (d > 0.8 || me.st === 'out'); /* (코앞에서는 얼굴 속이 보이지 않게) */ o.lb.visible = !out && (shown || (!hid && d < 26));
@@ -244,7 +272,7 @@ function onEvent(e) {
   if (!my) return; const mine = e.id === my.id;
   if (e.k === 'steal') {
     if (world) bits.puff(e.x, e.z, colorOf(e.id), 12 + e.n * 2, 4.5);
-    if (e.by === my.id) { me.st = 'run'; me.cd = P.CD; me.vx *= 0.5; me.vz *= 0.5; sfx.steal(e.n); flash('#ffd23a'); vibe([40, 30, 70]); coach.did('steal'); toast(kind() === 'nest' ? `꼬리 ${e.n}개!<small>둥지에 걸면 점수가 돼요</small>` : `+${e.pts}점!<small>${e.x2 ? '두 배! ' : ''}${esc(nameOf(e.id))}의 꼬리${e.n > 1 ? ' ' + e.n + '개를 한꺼번에' : ''}</small>`, '#ffd23a', e.n > 2 ? 1700 : 1300); }
+    if (e.by === my.id) { if (me.st !== 'out') me.st = 'run'; me.cd = P.CD; me.vx *= 0.5; me.vz *= 0.5; sfx.steal(e.n); flash('#ffd23a'); vibe([40, 30, 70]); coach.did('steal'); toast(kind() === 'nest' ? `꼬리 ${e.n}개!<small>둥지에 걸면 점수가 돼요</small>` : `+${e.pts}점!<small>${e.x2 ? '두 배! ' : ''}${esc(nameOf(e.id))}의 꼬리${e.n > 1 ? ' ' + e.n + '개를 한꺼번에' : ''}</small>`, '#ffd23a', e.n > 2 ? 1700 : 1300); }
     else if (mine) { me.st = 'out'; me.outAt = performance.now(); me.by = e.by; me.want = 0; sfx.lost(); flash('#ff3d5a'); vibe([220]); $('out').innerHTML = ''; $('out').classList.add('on'); }
     else heard(e.x, e.z).steal(e.n);
     if (F && F.m === 'play' && (e.n >= 3 || mine || e.by === my.id)) feed(`${tag(e.by)} → ${tag(e.id)} ${e.pts ? `<b style="color:var(--gold)">+${e.pts}</b>` : `꼬리 ${e.n}개`}`);
@@ -361,7 +389,7 @@ function frame(now) {
   const ms = now - lastT; lastT = now; tune(ms, now); draw(Math.min(0.05, ms / 1000), now / 1000);
 }
 function draw(dt, T) {
-  keyMove(); moveMe(dt); sendPos(false);
+  drawnAt = T * 1000; clock.tick(dt); keyMove(); moveMe(dt); sendPos();
   let inside = -1; world.map.bushes.forEach((b, i) => { if (Math.hypot(b.x - me.x, b.z - me.z) < b.r + 0.15) { inside = i; if (Math.hypot(me.vx, me.vz) > 1) world.bushes[i].want = 1; } }); if (me.st === 'out') inside = -1;
   drawOthers(dt, T); world.update(dt, T, F.k > 1, inside, Math.hypot(me.x, me.z)); bits.update(dt); placeCamera(dt, T); hudFrame(performance.now());
   const mir = mirrorOn && !coach.busy && me.st !== 'out' && F.m !== 'over'; $('mirror').classList.toggle('off', !mir);
